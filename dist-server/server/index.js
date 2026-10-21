@@ -340,16 +340,17 @@ function hasAwsCreds(creds) {
 app.get('/api/lambda/functions', async (req, res) => {
     try {
         const creds = await getAwsCredentialsFromReq(req);
-        if (!hasAwsCreds(creds)) {
+        const isDemo = req.query.demo === 'true';
+        if (!isDemo && !hasAwsCreds(creds)) {
             return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
         }
         const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-        const cacheKey = `lambda:fns:${creds.region}:${keyHash}`;
+        const cacheKey = `lambda:fns:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
         const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true';
         if (bypassCache)
             await cacheDel(cacheKey);
         const result = await cacheGetOrSet(cacheKey, TTL.LAMBDAS, async () => {
-            const functions = await discoverLambdaFunctions(creds.region, creds);
+            const functions = await discoverLambdaFunctions(creds.region, creds, { demoMode: isDemo });
             return { functions };
         });
         res.json(result);
@@ -361,16 +362,17 @@ app.get('/api/lambda/functions', async (req, res) => {
 app.post('/api/aws/lambda/list', async (req, res) => {
     try {
         const creds = await getAwsCredentialsFromReq(req);
-        if (!hasAwsCreds(creds)) {
+        const isDemo = req.query.demo === 'true' || req.body?.demo === true;
+        if (!isDemo && !hasAwsCreds(creds)) {
             return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
         }
         const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-        const cacheKey = `lambda:fns:${creds.region}:${keyHash}`;
+        const cacheKey = `lambda:fns:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
         const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true' || req.body?.bypassCache === true;
         if (bypassCache)
             await cacheDel(cacheKey);
         const result = await cacheGetOrSet(cacheKey, TTL.LAMBDAS, async () => {
-            const functions = await discoverLambdaFunctions(creds.region, creds);
+            const functions = await discoverLambdaFunctions(creds.region, creds, { demoMode: isDemo });
             return { functions };
         });
         res.json(result);
@@ -797,16 +799,17 @@ app.post('/api/lambda/remediate/rollback', async (req, res) => {
 app.get('/api/lambda/fleet/telemetry', async (req, res) => {
     try {
         const creds = await getAwsCredentialsFromReq(req);
-        if (!hasAwsCreds(creds)) {
+        const isDemo = req.query.demo === 'true';
+        if (!isDemo && !hasAwsCreds(creds)) {
             return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
         }
         const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-        const cacheKey = `lambda:fleet:telemetry:${creds.region}:${keyHash}`;
+        const cacheKey = `lambda:fleet:telemetry:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
         const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true';
         if (bypassCache)
             await cacheDel(cacheKey);
         const result = await cacheGetOrSet(cacheKey, 30, async () => {
-            const fleet = await getBulkFleetTelemetry(creds);
+            const fleet = await getBulkFleetTelemetry(creds, { demoMode: isDemo });
             return { fleet };
         });
         res.json(result);
@@ -4253,36 +4256,55 @@ app.get(['/public-status/rss.xml', '/api/status/rss.xml'], async (req, res) => {
         const incidents = allIncidents.filter((inc) => !inc.targetId || publicTargetIds.has(inc.targetId)).slice(0, 20);
         const host = `${req.protocol}://${req.get('host')}`;
         const pubDate = new Date().toUTCString();
+        const escapeXml = (unsafe) => {
+            if (unsafe === null || unsafe === undefined)
+                return '';
+            return String(unsafe).replace(/[<>&'"]/g, (c) => {
+                switch (c) {
+                    case '<': return '&lt;';
+                    case '>': return '&gt;';
+                    case '&': return '&amp;';
+                    case '\'': return '&apos;';
+                    case '"': return '&quot;';
+                    default: return c;
+                }
+            });
+        };
+        const cleanCdata = (unsafe) => {
+            if (unsafe === null || unsafe === undefined)
+                return '';
+            return String(unsafe).replace(/]]>/g, ']]&gt;');
+        };
         let itemsXml = '';
         for (const inc of incidents) {
             const incDate = new Date(inc.startedAt).toUTCString();
             const statusText = inc.isResolved ? 'RESOLVED' : 'ACTIVE OUTAGE';
             itemsXml += `
     <item>
-      <title>[${statusText}] Outage Incident for ${inc.targetName}</title>
-      <link>${host}/public-status</link>
-      <guid>${inc.id}</guid>
+      <title>[${escapeXml(statusText)}] Outage Incident for ${escapeXml(inc.targetName || 'Service')}</title>
+      <link>${escapeXml(host)}/public-status</link>
+      <guid isPermaLink="false">${escapeXml(inc.id)}</guid>
       <pubDate>${incDate}</pubDate>
-      <description><![CDATA[Service: ${inc.targetName} (${inc.targetUrl})<br/>Status Code: ${inc.statusCode || 500}<br/>Reason: ${inc.errorReason || 'Connection Timeout'}<br/>Duration: ${inc.durationSec || 0} seconds]]></description>
+      <description><![CDATA[Service: ${cleanCdata(inc.targetName)} (${cleanCdata(inc.targetUrl)})<br/>Status Code: ${inc.statusCode || 500}<br/>Reason: ${cleanCdata(inc.errorReason || 'Connection Timeout')}<br/>Duration: ${inc.durationSec || 0} seconds]]></description>
     </item>`;
         }
         const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>PingsNest System Status Feed</title>
-    <link>${host}/public-status</link>
-    <description>Live Uptime & Outage Incident Announcements RSS 2.0 Feed</description>
+    <link>${escapeXml(host)}/public-status</link>
+    <description>Live Uptime &amp; Outage Incident Announcements RSS 2.0 Feed</description>
     <language>en-us</language>
     <pubDate>${pubDate}</pubDate>
     <lastBuildDate>${pubDate}</lastBuildDate>
-    <atom:link href="${host}/public-status/rss.xml" rel="self" type="application/rss+xml" />
+    <atom:link href="${escapeXml(host)}/public-status/rss.xml" rel="self" type="application/rss+xml" />
     ${itemsXml}
   </channel>
 </rss>`;
         res.setHeader('Content-Type', 'application/xml; charset=utf-8');
         res.send(rssXml);
     }
-    catch (err) {
+    catch (_err) {
         res.status(500).send('Error generating RSS feed');
     }
 });

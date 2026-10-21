@@ -4250,17 +4250,36 @@ app.get(['/public-status/rss.xml', '/api/status/rss.xml'], async (req, res) => {
     const host = `${req.protocol}://${req.get('host')}`;
     const pubDate = new Date().toUTCString();
 
+    const escapeXml = (unsafe: any): string => {
+      if (unsafe === null || unsafe === undefined) return '';
+      return String(unsafe).replace(/[<>&'"]/g, (c) => {
+        switch (c) {
+          case '<': return '&lt;';
+          case '>': return '&gt;';
+          case '&': return '&amp;';
+          case '\'': return '&apos;';
+          case '"': return '&quot;';
+          default: return c;
+        }
+      });
+    };
+
+    const cleanCdata = (unsafe: any): string => {
+      if (unsafe === null || unsafe === undefined) return '';
+      return String(unsafe).replace(/]]>/g, ']]&gt;');
+    };
+
     let itemsXml = '';
     for (const inc of incidents) {
       const incDate = new Date(inc.startedAt).toUTCString();
       const statusText = inc.isResolved ? 'RESOLVED' : 'ACTIVE OUTAGE';
       itemsXml += `
     <item>
-      <title>[${statusText}] Outage Incident for ${inc.targetName}</title>
-      <link>${host}/public-status</link>
-      <guid>${inc.id}</guid>
+      <title>[${escapeXml(statusText)}] Outage Incident for ${escapeXml(inc.targetName || 'Service')}</title>
+      <link>${escapeXml(host)}/public-status</link>
+      <guid isPermaLink="false">${escapeXml(inc.id)}</guid>
       <pubDate>${incDate}</pubDate>
-      <description><![CDATA[Service: ${inc.targetName} (${inc.targetUrl})<br/>Status Code: ${inc.statusCode || 500}<br/>Reason: ${inc.errorReason || 'Connection Timeout'}<br/>Duration: ${inc.durationSec || 0} seconds]]></description>
+      <description><![CDATA[Service: ${cleanCdata(inc.targetName)} (${cleanCdata(inc.targetUrl)})<br/>Status Code: ${inc.statusCode || 500}<br/>Reason: ${cleanCdata(inc.errorReason || 'Connection Timeout')}<br/>Duration: ${inc.durationSec || 0} seconds]]></description>
     </item>`;
     }
 
@@ -4268,19 +4287,19 @@ app.get(['/public-status/rss.xml', '/api/status/rss.xml'], async (req, res) => {
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>PingsNest System Status Feed</title>
-    <link>${host}/public-status</link>
-    <description>Live Uptime & Outage Incident Announcements RSS 2.0 Feed</description>
+    <link>${escapeXml(host)}/public-status</link>
+    <description>Live Uptime &amp; Outage Incident Announcements RSS 2.0 Feed</description>
     <language>en-us</language>
     <pubDate>${pubDate}</pubDate>
     <lastBuildDate>${pubDate}</lastBuildDate>
-    <atom:link href="${host}/public-status/rss.xml" rel="self" type="application/rss+xml" />
+    <atom:link href="${escapeXml(host)}/public-status/rss.xml" rel="self" type="application/rss+xml" />
     ${itemsXml}
   </channel>
 </rss>`;
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.send(rssXml);
-  } catch (err) {
+  } catch (_err) {
     res.status(500).send('Error generating RSS feed');
   }
 });

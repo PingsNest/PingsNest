@@ -1,6 +1,10 @@
 # Dependencies
 node_modules/
 .pnpm-store/
+.venv/
+__pycache__/
+*.py[cod]
+python-backend/
 
 # Build Outputs & Deployment Exclusions
 dist/
