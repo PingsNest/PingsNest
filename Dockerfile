@@ -11,24 +11,34 @@ RUN npm ci
 COPY . .
 RUN npm run build:all
 
-# ── Stage 2: Production runtime ───────────────────────────────────────────────
+# ── Stage 2: Production dependencies ─────────────────────────────────────────
+FROM node:22-alpine AS prod-deps
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --omit=dev
+
+# ── Stage 3: Production runtime ───────────────────────────────────────────────
 FROM node:22-alpine AS runner
 
 WORKDIR /app
 
-# Create app directory with proper ownership for non-root node user
-RUN chown -R node:node /app
+# Patch OS packages and remove unused package managers (npm, corepack, yarn)
+RUN apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+            /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+  && chown -R node:node /app
 
 # Switch to unprivileged non-root node user for container security
 USER node
 
-# Only install production dependencies
-COPY --chown=node:node package*.json ./
-RUN npm ci --omit=dev
-
-# Copy built artifacts and static sites from builder stage
-COPY --chown=node:node --from=builder /app/dist        ./dist
-COPY --chown=node:node --from=builder /app/dist-server ./dist-server
+# Copy production dependencies and built artifacts
+COPY --chown=node:node package.json ./
+COPY --chown=node:node --from=prod-deps /app/node_modules ./node_modules
+COPY --chown=node:node --from=builder   /app/dist         ./dist
+COPY --chown=node:node --from=builder   /app/dist-server  ./dist-server
 
 EXPOSE 3001
 
