@@ -1,27 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 
 export interface WSMessage {
-  type: 'connected' | 'subscribed' | 'logs' | 'metrics' | 'alert' | 'lambda_telemetry';
+  type: 'connected' | 'alert' | 'url_target_ping';
   clientId?: string;
-  apiId?: string;
-  stage?: string;
-  logs?: any[];
-  metrics?: any;
   alert?: any;
-  telemetry?: any;
+  target?: any;
 }
 
-export function useWebSocket(apiId?: string, stage?: string) {
+export function useWebSocket() {
   const [isConnected, setIsConnected] = useState(false);
   const [lastMessage, setLastMessage] = useState<WSMessage | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<any>(null);
-  const subRef = useRef({ apiId, stage });
-
-  // Keep subRef in sync with latest params
-  useEffect(() => {
-    subRef.current = { apiId, stage };
-  }, [apiId, stage]);
 
   useEffect(() => {
     let isMounted = true;
@@ -31,13 +21,18 @@ export function useWebSocket(apiId?: string, stage?: string) {
         return;
       }
 
+      const token = localStorage.getItem('nova_auth_token') || '';
+      if (!token) {
+        return;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      let wsUrl = `${protocol}//${window.location.host}/ws`;
+      let wsUrl = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
 
       // Fallback for standalone dev server running on port 5173 without proxy
       if (window.location.port === '5173') {
         const targetPort = import.meta.env.PROD ? '3000' : '3001';
-        wsUrl = `${protocol}//${window.location.hostname}:${targetPort}/ws`;
+        wsUrl = `${protocol}//${window.location.hostname}:${targetPort}/ws?token=${encodeURIComponent(token)}`;
       }
 
       try {
@@ -47,11 +42,6 @@ export function useWebSocket(apiId?: string, stage?: string) {
         ws.onopen = () => {
           if (!isMounted) return;
           setIsConnected(true);
-          console.log('[WS Hook] Connected to WebSocket server at:', wsUrl);
-          const { apiId: curApiId, stage: curStage } = subRef.current;
-          if (curApiId && curStage) {
-            ws.send(JSON.stringify({ type: 'subscribe', apiId: curApiId, stage: curStage }));
-          }
         };
 
         ws.onmessage = (event) => {
@@ -73,8 +63,7 @@ export function useWebSocket(apiId?: string, stage?: string) {
           }, 3000);
         };
 
-        ws.onerror = (err) => {
-          console.warn('[WS Hook] Error:', err);
+        ws.onerror = () => {
           ws.close();
         };
       } catch (e) {
@@ -93,13 +82,6 @@ export function useWebSocket(apiId?: string, stage?: string) {
       }
     };
   }, []);
-
-  // Send subscribe message whenever apiId or stage changes on active connection
-  useEffect(() => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && apiId && stage) {
-      wsRef.current.send(JSON.stringify({ type: 'subscribe', apiId, stage }));
-    }
-  }, [apiId, stage]);
 
   return { isConnected, lastMessage };
 }

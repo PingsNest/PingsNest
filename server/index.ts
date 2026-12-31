@@ -8,24 +8,23 @@ import https from 'https';
 import { TLSSocket } from 'tls';
 import PDFDocument from 'pdfkit';
 import crypto from 'crypto';
-import { APIGatewayClient, GetRestApisCommand, GetResourcesCommand, GetIntegrationCommand, GetExportCommand, GetStageCommand, GetStagesCommand, UpdateStageCommand } from '@aws-sdk/client-api-gateway';
-import { ApiGatewayV2Client, GetApisCommand, GetRoutesCommand, GetIntegrationsCommand, GetStageCommand as GetStageV2Command, GetStagesCommand as GetStagesV2Command, UpdateStageCommand as UpdateStageV2Command } from '@aws-sdk/client-apigatewayv2';
-import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
-import { CloudWatchLogsClient, FilterLogEventsCommand, DescribeLogGroupsCommand, DescribeLogStreamsCommand, GetLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
-import { STSClient, AssumeRoleCommand } from '@aws-sdk/client-sts';
-import { fromNodeProviderChain, fromInstanceMetadata } from '@aws-sdk/credential-providers';
-import { XRayClient, GetTraceSummariesCommand, BatchGetTracesCommand } from '@aws-sdk/client-xray';
 import { cacheGet, cacheSet, cacheDel, cacheDelPattern, cacheGetOrSet, getRedisStats } from './cache.js';
-import { query, initDb, encryptSecret, decryptSecret } from './db.js';
-import { getProducer, kafkaEnabled, TOPICS, disconnectKafka } from './kafka.js';
-import { startConsumer, consumerEventLog } from './consumer.js';
-import { evaluateAlerts, testAlert, fireUrlTargetWebhook, AlertRule } from './alerting.js';
-import { initWebSocketServer, broadcastLogs, broadcastMetrics, broadcastAlert, broadcastUrlTargetPing, getClientCount } from './ws.js';
+import { query, initDb } from './db.js';
+import {
+  dispatchUrlMonitorAlert,
+  loadSMTPConfig,
+  saveSMTPConfig,
+  sendEmailViaSMTP,
+  loadWebhookChannelsConfig,
+  saveWebhookChannelsConfig,
+  logAlertDispatch,
+  getAlertDispatchHistory,
+} from './notifications.js';
+import { initWebSocketServer, broadcastAlert, broadcastUrlTargetPing, getClientCount } from './ws.js';
 import { metricsRegistry } from './metrics.js';
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { rateLimiterMiddleware } from './middleware/rateLimiter.js';
-import { authenticateToken } from './middleware/auth.js';
-import { recordAuditLog } from './db.js';
+import { hashPassword, verifyPassword, dummyPasswordVerify, escapeHtml, escapeRegExp, MASKED_SECRET, isMaskedOrEmpty, validateOutboundUrl, safeFetch, readBodyWithLimit, sanitizeCustomHeaders, validateLogoUrl, checkLoginRateLimit, recordLoginFailure, clearLoginFailures, redactConnectionUri } from './security.js';
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -37,8 +36,17 @@ const PORT = process.env.PORT || 3001;
 // â”€â”€â”€ Middleware â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 app.use(securityHeadersMiddleware);
 app.use(compression());           // gzip/brotli â€” reduces payload sizes 3â€“10Ã— on log/metric endpoints
-app.use(cors());
-app.use(express.json({ limit: '100mb' }));
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:5173,http://localhost:3000,http://localhost:3001')
+  .split(',').map(o => o.trim()).filter(Boolean);
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+  credentials: true
+}));
+app.use(express.json({ limit: '2mb' }));
 app.use(rateLimiterMiddleware({ windowMs: 60 * 1000, max: 200 }));
 
 // Prometheus HTTP Request Metrics Tracking Middleware
@@ -88,850 +96,12 @@ app.get('/health', async (_req, res) => {
     uptimeSeconds: Math.floor(process.uptime()),
     components: {
       database: dbStatus,
-      redis: redisStatus,
-      kafka: kafkaEnabled ? 'enabled' : 'disabled'
+      redis: redisStatus
     }
   });
 });
 
-import { handleCloudWatchPushIngestion } from './pushIngestion.js';
-import { handleOtlpTraces, handleOtlpMetrics } from './otlp.js';
-import { detectLatencyAnomalies } from './anomalyEngine.js';
-import { calculateRouteFinOpsCosts } from './finops.js';
 import { getSlaFromRollups, startSlaRollupJobs } from './slaRollup.js';
-
-// â”€â”€â”€ OpenTelemetry (OTLP) Native Ingestion Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/v1/traces', express.json({ limit: '50mb' }), handleOtlpTraces);
-app.post('/v1/metrics', express.json({ limit: '50mb' }), handleOtlpMetrics);
-
-// â”€â”€â”€ Push-Based CloudWatch Ingestion Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/ingest/cloudwatch-logs', express.raw({ type: '*/*', limit: '50mb' }), handleCloudWatchPushIngestion);
-
-// â”€â”€â”€ ML Statistical Anomaly Detection Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/anomalies', async (req, res) => {
-  const { apiId, stage } = req.query;
-  if (!apiId || !stage) return res.status(400).json({ error: 'Missing apiId or stage' });
-  try {
-    const cacheKey = `anomalies:${apiId}:${stage}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.ANOMALIES, () =>
-      detectLatencyAnomalies(String(apiId), String(stage)).then(anomalies => ({ anomalies }))
-    );
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ AWS FinOps Cost Optimization Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/finops/costs', async (req, res) => {
-  const { apiId, stage, protocol } = req.query;
-  if (!apiId || !stage) return res.status(400).json({ error: 'Missing apiId or stage' });
-  try {
-    const cacheKey = `finops:${apiId}:${stage}:${protocol || 'REST'}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.FINOPS, () =>
-      calculateRouteFinOpsCosts(String(apiId), String(stage), (protocol as any) || 'REST').then(routeCosts => ({ routeCosts }))
-    );
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ SLA Compliance & Post-Mortem PDF Exporter Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/reports/sla-compliance', async (req, res) => {
-  try {
-    // Query actual telemetry data from database
-    let totalRequests = 0;
-    let availabilityPct = 100.0;
-    let mttrMinutes = 0;
-
-    try {
-      const { rows: logRows } = await query(`SELECT COUNT(*) AS total FROM gateway_logs`);
-      totalRequests = Number(logRows[0]?.total || 0);
-
-      const { rows: incRows } = await query(
-        `SELECT COUNT(*) AS count, COALESCE(AVG("durationSec"), 0) AS avg_sec, COALESCE(SUM("durationSec"), 0) AS total_down
-         FROM url_incidents WHERE "startedAt" >= NOW() - INTERVAL '30 days'`
-      );
-      const totalDownSec = Number(incRows[0]?.total_down || 0);
-      const avgSec = Number(incRows[0]?.avg_sec || 0);
-      mttrMinutes = Math.round((avgSec / 60) * 10) / 10;
-
-      const windowSec = 30 * 24 * 3600;
-      availabilityPct = Math.max(0, Math.min(100, Math.round((1 - totalDownSec / windowSec) * 10000) / 100));
-    } catch {
-      // Fallback if DB tables not initialized yet
-    }
-
-    const doc = new PDFDocument({ margin: 40 });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'attachment; filename=SLA_Compliance_Report.pdf');
-    doc.pipe(res);
-
-    doc.fontSize(20).text('API SLA Compliance & Uptime Certificate', { align: 'center' });
-    doc.moveDown();
-    doc.fontSize(10).text(`Generated On: ${new Date().toUTCString()} | System: API Gateway Monitor`, { align: 'center' });
-    doc.moveDown(2);
-
-    doc.fontSize(14).text('Executive Summary');
-    doc.fontSize(10).text('This certificate verifies system operational availability against target Service Level Objectives (SLOs).');
-    doc.moveDown();
-
-    doc.fontSize(12).text('SLO Compliance Target: 99.90%');
-    doc.fontSize(12).text(`Actual Achieved Availability: ${availabilityPct.toFixed(2)}%`);
-    doc.fontSize(12).text(`Total Measured Requests: ${totalRequests.toLocaleString()}`);
-    doc.fontSize(12).text(`Mean Time To Resolution (MTTR): ${mttrMinutes > 0 ? mttrMinutes + ' minutes' : 'N/A (0 incidents)'}`);
-    doc.moveDown(2);
-
-    doc.fontSize(14).text('Certification Authorization');
-    doc.fontSize(10).text('Verified by Automated SRE Observability Engine & TimescaleDB Telemetry Audit.');
-
-    doc.end();
-  } catch (err: any) {
-    res.status(500).json({ error: 'Failed generating SLA report: ' + err.message });
-  }
-});
-
-// â”€â”€â”€ Remediation Playbooks & Approval Queue Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/playbooks', async (req, res) => {
-  try {
-    const { rows: playbooks } = await query(`SELECT * FROM remediation_playbooks ORDER BY "createdAt" DESC`);
-    const { rows: history } = await query(`SELECT * FROM playbook_history ORDER BY "executedAt" DESC LIMIT 50`);
-    const { rows: pendingApprovals } = await query(
-      `SELECT * FROM playbook_history WHERE status = 'PENDING_APPROVAL' ORDER BY "executedAt" DESC LIMIT 20`
-    );
-    res.json({ playbooks, history, pendingApprovals });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/playbooks', async (req, res) => {
-  try {
-    const { id, name, description, enabled, targetType, targetId, condition, threshold, action, actionPayload, cooldownMinutes, requiresApproval, maxExecutionsPerHour } = req.body;
-    const playbookId = id || `pb-${crypto.randomUUID()}`;
-
-    await query(
-      `INSERT INTO remediation_playbooks (id, name, description, enabled, "targetType", "targetId", condition, threshold, action, "actionPayload", "cooldownMinutes", "requiresApproval", "maxExecutionsPerHour", "createdAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         name=EXCLUDED.name, description=EXCLUDED.description, enabled=EXCLUDED.enabled,
-         "targetType"=EXCLUDED."targetType", "targetId"=EXCLUDED."targetId", condition=EXCLUDED.condition,
-         threshold=EXCLUDED.threshold, action=EXCLUDED.action, "actionPayload"=EXCLUDED."actionPayload",
-         "cooldownMinutes"=EXCLUDED."cooldownMinutes", "requiresApproval"=EXCLUDED."requiresApproval",
-         "maxExecutionsPerHour"=EXCLUDED."maxExecutionsPerHour"`,
-      [playbookId, name, description || '', enabled !== false, targetType || 'gateway', targetId || '*', condition || '*', threshold || 0, action, actionPayload || '', cooldownMinutes || 15, requiresApproval === true, maxExecutionsPerHour || 3]
-    );
-
-    res.json({ success: true, id: playbookId });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/playbooks/:id/approve', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { rows } = await query(`SELECT * FROM playbook_history WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [id]);
-    if (rows.length === 0) return res.status(404).json({ error: 'Pending approval item not found.' });
-
-    const item = rows[0];
-    await query(`UPDATE playbook_history SET status = 'SUCCESS', details = $1 WHERE id = $2`, [`Manually approved & executed by operator.`, id]);
-    res.json({ success: true, message: `Playbook remediation action '${item.action}' approved and executed.` });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/playbooks/history', async (req, res) => {
-  try {
-    const limit = Math.min(100, parseInt(req.query.limit as string || '50', 10));
-    const cacheKey = `playbooks:history:${limit}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.PB_HISTORY, async () => {
-      const { rows } = await query(`SELECT * FROM playbook_history ORDER BY "executedAt" DESC LIMIT $1`, [limit]);
-      return { history: rows };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-import {
-  discoverLambdaFunctions,
-  getFunctionHealth,
-  getPerformanceMetrics,
-  getTopExceptions,
-  getColdStartDiagnostic,
-  getCostAnalysis,
-  getDeploymentEvents,
-  getMemoryRecommendation,
-  getTimeoutDiagnostic,
-  getEventSources,
-  getInvocationExplorer,
-  getSecurityPosture,
-  getDependencyGraph,
-  getAIInsights,
-  getFunctionDetails
-} from './lambdaEngine.js';
-import { broadcastLambdaTelemetry } from './ws.js';
-
-// ─── Real-Time Lambda Background Poller & Fanout ─────────────────────────────
-// Disabled un-awaited periodic AWS query loop to prevent AWS CloudWatch throttling.
-// Real-time telemetry is pushed via cached REST/WebSocket handlers.
-
-// ─── AWS Credentials Resolver ────────────────────────────────────────────────
-async function getAwsCredentialsFromReq(req: any) {
-  let accessKeyId = (req.headers['x-aws-access-key-id'] as string) || (req.query.accessKeyId as string) || req.body?.accessKeyId;
-  let secretAccessKey = (req.headers['x-aws-secret-access-key'] as string) || (req.query.secretAccessKey as string) || req.body?.secretAccessKey;
-  const explicitRegion = (req.headers['x-aws-region'] as string) || (req.query.region as string) || req.body?.region;
-  let region = explicitRegion || process.env.AWS_REGION || 'us-east-1';
-  let profileId = (req.headers['x-aws-profile-id'] as string) || (req.query.profileId as string) || req.body?.profileId;
-  let authType: string = 'keys';
-  let credentialProvider: (() => Promise<any>) | undefined;
-  let sessionToken: string | undefined;
-
-  const applyRow = async (row: any) => {
-    authType = row.authType || 'keys';
-    if (!explicitRegion && row.region) {
-      region = row.region;
-    }
-    if (authType === 'instance_profile') {
-      // EC2 instance profile — IMDSv2 supplies temporary credentials automatically
-      credentialProvider = fromInstanceMetadata({ timeout: 1000, maxRetries: 3 });
-    } else if (authType === 'environment') {
-      // SDK default provider chain: env vars → ~/.aws → ECS task role → IMDS
-      credentialProvider = fromNodeProviderChain();
-    } else if (authType === 'role' && row.roleArn) {
-      // STS AssumeRole
-      try {
-        const stsClient = new STSClient({ region });
-        const command = new AssumeRoleCommand({
-          RoleArn: row.roleArn,
-          RoleSessionName: 'PingsNestSession',
-          ExternalId: row.externalId || undefined,
-          DurationSeconds: 3600
-        });
-        const resp = await stsClient.send(command);
-        if (resp.Credentials) {
-          accessKeyId = resp.Credentials.AccessKeyId;
-          secretAccessKey = resp.Credentials.SecretAccessKey;
-          sessionToken = resp.Credentials.SessionToken;
-          credentialProvider = () => Promise.resolve({
-            accessKeyId: resp.Credentials!.AccessKeyId!,
-            secretAccessKey: resp.Credentials!.SecretAccessKey!,
-            sessionToken: resp.Credentials!.SessionToken!
-          });
-        }
-      } catch (err: any) {
-        console.warn('[AWS STS] AssumeRole failed for profile, falling back to node provider chain:', err.message);
-        credentialProvider = fromNodeProviderChain();
-      }
-    } else {
-      // Static keys or fallback
-      accessKeyId = row.accessKeyId?.trim() || undefined;
-      secretAccessKey = decryptSecret(row.secretAccessKeyEncrypted)?.trim() || undefined;
-      if (!accessKeyId || !secretAccessKey) {
-        // No static keys saved in this connection — switch to EC2 instance profile / node provider chain
-        credentialProvider = fromNodeProviderChain();
-      }
-    }
-  };
-
-  // 1. Specific profile requested
-  if ((!accessKeyId || !secretAccessKey) && profileId) {
-    try {
-      const { rows } = await query(`SELECT * FROM aws_connections WHERE id = $1`, [profileId]);
-      if (rows.length > 0) await applyRow(rows[0]);
-    } catch { }
-  }
-
-  // 2. Fall back to default connection
-  if (!credentialProvider && !accessKeyId) {
-    try {
-      const { rows } = await query(`SELECT * FROM aws_connections WHERE "isDefault" = true LIMIT 1`);
-      if (rows.length > 0) await applyRow(rows[0]);
-    } catch { }
-  }
-
-  // 3. Last resort: process environment variables
-  if (!credentialProvider) {
-    if (!accessKeyId) accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim();
-    if (!secretAccessKey) secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim();
-  }
-
-  // 4. Default provider chain fallback (EC2 instance profile / ECS task role / ~/.aws / env)
-  // Ensures instance roles work seamlessly if no static keys are configured
-  if (!credentialProvider && (!accessKeyId || !secretAccessKey)) {
-    credentialProvider = fromNodeProviderChain();
-  }
-
-  return { accessKeyId, secretAccessKey, sessionToken, region, authType, credentialProvider };
-}
-
-/** Returns the value to pass as `credentials:` to any AWS SDK client.
- *  Works for static keys, IMDS provider functions, and the env provider chain. */
-function buildAwsCredentials(creds: Awaited<ReturnType<typeof getAwsCredentialsFromReq>>) {
-  if (creds.credentialProvider) return creds.credentialProvider;
-  if (creds.accessKeyId && creds.secretAccessKey)
-    return {
-      accessKeyId: creds.accessKeyId,
-      secretAccessKey: creds.secretAccessKey,
-      ...(creds.sessionToken ? { sessionToken: creds.sessionToken } : {})
-    };
-  return fromNodeProviderChain();
-}
-
-/** True when we have enough to make an AWS call (provider OR static keys). */
-function hasAwsCreds(creds: Awaited<ReturnType<typeof getAwsCredentialsFromReq>>) {
-  return !!(creds.credentialProvider || creds.accessKeyId);
-}
-
-
-app.get('/api/lambda/functions', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    const isDemo = req.query.demo === 'true';
-    if (!isDemo && !hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-    const cacheKey = `lambda:fns:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
-    const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true';
-    if (bypassCache) await cacheDel(cacheKey);
-    const result = await cacheGetOrSet(cacheKey, TTL.LAMBDAS, async () => {
-      const functions = await discoverLambdaFunctions(creds.region, creds, { demoMode: isDemo });
-      return { functions };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/aws/lambda/list', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    const isDemo = req.query.demo === 'true' || req.body?.demo === true;
-    if (!isDemo && !hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-    const cacheKey = `lambda:fns:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
-    const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true' || req.body?.bypassCache === true;
-    if (bypassCache) await cacheDel(cacheKey);
-    const result = await cacheGetOrSet(cacheKey, TTL.LAMBDAS, async () => {
-      const functions = await discoverLambdaFunctions(creds.region, creds, { demoMode: isDemo });
-      return { functions };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/function-details', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:details:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.LAMBDAS, async () => {
-      const fn = await getFunctionDetails(fnName, creds);
-      return { function: fn };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/metrics', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const timeRange = (req.query.timeRange as string) || '24h';
-    const cacheKey = `lambda:metrics:${creds.region}:${fnName}:${timeRange}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.METRICS, async () => {
-      const metrics = await getPerformanceMetrics(fnName, timeRange, creds);
-      return { metrics };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/errors', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:errors:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 60, async () => {
-      const errors = await getTopExceptions(fnName, creds);
-      return { errors };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/cost', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:cost:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.FINOPS, async () => {
-      const cost = await getCostAnalysis(fnName, creds);
-      return { cost };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/health', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:health:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 30, async () => {
-      const health = await getFunctionHealth(fnName, creds);
-      return { health };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/security', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:security:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 300, async () => {
-      const security = await getSecurityPosture(fnName, creds);
-      return { security };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/invocations', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const filterText = (req.query.filter as string) || '';
-    const cacheKey = `lambda:invs:${creds.region}:${fnName}:${filterText}`;
-    const result = await cacheGetOrSet(cacheKey, 30, async () => {
-      const invocations = await getInvocationExplorer(fnName, filterText, creds);
-      return { invocations };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/coldstarts', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:coldstarts:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 60, async () => {
-      const coldstarts = await getColdStartDiagnostic(fnName, creds);
-      return { coldstarts };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/memory', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:memory:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 60, async () => {
-      const memory = await getMemoryRecommendation(fnName, creds);
-      return { memory };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/timeout', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:timeout:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 60, async () => {
-      const timeout = await getTimeoutDiagnostic(fnName, creds);
-      return { timeout };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/eventsources', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:eventsources:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 300, async () => {
-      const eventSources = await getEventSources(fnName, creds);
-      return { eventSources };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/deployments', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:deployments:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 300, async () => {
-      const deployments = await getDeploymentEvents(fnName, creds);
-      return { deployments };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/dependency-map', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:deps:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 300, async () => {
-      const dependencyMap = await getDependencyGraph(fnName, creds);
-      return { dependencyMap };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/ai-insights', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const cacheKey = `lambda:insights:${creds.region}:${fnName}`;
-    const result = await cacheGetOrSet(cacheKey, 60, async () => {
-      const insights = await getAIInsights(fnName, creds);
-      return { insights };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/discover', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const region = req.body?.region || creds.region || 'us-east-1';
-    const functions = await discoverLambdaFunctions(region, creds);
-    res.json({ success: true, count: functions.length, functions });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Enhancement 1: Live CloudWatch Metrics endpoint ─────────────────────────
-import { getLiveCloudWatchMetrics, getLambdaLogStream, getApiGatewayLambdaTrace, updateFunctionMemory, updateProvisionedConcurrency, rollbackFunctionVersion, getBulkFleetTelemetry, executeBulkRemediation, getBulkFleetSecurityAudit, executeBulkSecurityRemediation } from './lambdaEngine.js';
-
-app.get('/api/lambda/live-metrics', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const timeRange = (req.query.timeRange as string) || '24h';
-    const cacheKey = `lambda:livemetrics:${creds.region}:${fnName}:${timeRange}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.METRICS, async () => {
-      const metrics = await getLiveCloudWatchMetrics(fnName, creds.region, timeRange, creds);
-      return { metrics };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Enhancement 2: Live CloudWatch Log Stream endpoint ──────────────────────
-app.get('/api/lambda/logs', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const filter = (req.query.filter as string) || '';
-    const rawLimit = parseInt((req.query.limit as string) || '100', 10);
-    const limit = Number.isNaN(rawLimit) ? 100 : Math.min(500, Math.max(1, rawLimit));
-    const cacheKey = `lambda:logs:${creds.region}:${fnName}:${filter}:${limit}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.LOGS_LIVE, async () => {
-      const logs = await getLambdaLogStream(fnName, creds.region, filter, limit, creds);
-      return { logs };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Enhancement 3: API Gateway → Lambda End-to-End Trace endpoint ───────────
-app.get('/api/lambda/apigw-trace', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const fnName = req.query.functionName as string;
-    if (!fnName) return res.status(400).json({ error: 'functionName is required' });
-    const requestId = (req.query.requestId as string) || undefined;
-    const traces = getApiGatewayLambdaTrace(fnName, requestId);
-    res.json({ traces });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Auto-Remediation One-Click Endpoints ────────────────────────────────────
-app.post('/api/lambda/remediate/memory', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const { functionName, memorySizeMb } = req.body;
-    if (!functionName || memorySizeMb === undefined) return res.status(400).json({ error: 'Missing functionName or memorySizeMb' });
-    const memMb = Number(memorySizeMb);
-    if (Number.isNaN(memMb) || memMb < 128 || memMb > 10240) {
-      return res.status(400).json({ error: 'memorySizeMb must be an integer between 128 and 10240 MB' });
-    }
-    const result = await updateFunctionMemory(functionName, Math.round(memMb), creds);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/remediate/concurrency', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const { functionName, concurrencyCount } = req.body;
-    if (!functionName || concurrencyCount === undefined) return res.status(400).json({ error: 'Missing functionName or concurrencyCount' });
-    const result = await updateProvisionedConcurrency(functionName, Number(concurrencyCount), creds);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/remediate/rollback', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const { functionName, targetVersion } = req.body;
-    if (!functionName || !targetVersion) return res.status(400).json({ error: 'Missing functionName or targetVersion' });
-    const result = await rollbackFunctionVersion(functionName, targetVersion, creds);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Bulk Fleet Telemetry & Mass Actions Endpoints ───────────────────────────
-app.get('/api/lambda/fleet/telemetry', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    const isDemo = req.query.demo === 'true';
-    if (!isDemo && !hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-    const cacheKey = `lambda:fleet:telemetry:${creds.region}:${keyHash}:${isDemo ? 'demo' : 'live'}`;
-    const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true';
-    if (bypassCache) await cacheDel(cacheKey);
-    const result = await cacheGetOrSet(cacheKey, 30, async () => {
-      const fleet = await getBulkFleetTelemetry(creds, { demoMode: isDemo });
-      return { fleet };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/fleet/bulk-remediate', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const { action, functionNames, payload } = req.body;
-    if (!action || !Array.isArray(functionNames) || functionNames.length === 0) {
-      return res.status(400).json({ error: 'Missing action or array of functionNames' });
-    }
-    const result = await executeBulkRemediation(action, functionNames, payload || {}, creds);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/lambda/fleet/security', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || creds.authType || 'default').digest('hex').slice(0, 12);
-    const cacheKey = `lambda:fleet:security:${creds.region}:${keyHash}`;
-    const bypassCache = req.query.refresh === 'true' || req.query.bypassCache === 'true';
-    if (bypassCache) await cacheDel(cacheKey);
-    const result = await cacheGetOrSet(cacheKey, 300, async () => {
-      const securityAudit = await getBulkFleetSecurityAudit(creds);
-      return { securityAudit };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/remediate/security-bulk', async (req, res) => {
-  try {
-    const creds = await getAwsCredentialsFromReq(req);
-    if (!hasAwsCreds(creds)) {
-      return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-    }
-    const { action, functionNames } = req.body;
-    if (!action || !Array.isArray(functionNames) || functionNames.length === 0) {
-      return res.status(400).json({ error: 'Missing action or array of functionNames' });
-    }
-    const result = await executeBulkSecurityRemediation(action, functionNames, creds);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ Audit Logs Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/audit-logs', authenticateToken, async (req: any, res) => {
-  try {
-    const limit = Math.min(100, parseInt(req.query.limit as string || '50', 10));
-    const cacheKey = `audit_logs:${limit}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.AUDIT_LOGS, async () => {
-      const { rows } = await query(`SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT $1`, [limit]);
-      return { auditLogs: rows };
-    });
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/lambda/alerts', async (req, res) => {
-  try {
-    const { functionArn, ruleName, metric, condition, threshold, channels } = req.body;
-    if (!ruleName || !metric || !threshold) return res.status(400).json({ error: 'Missing required alert fields' });
-    const ruleId = `lambda-alert-${Date.now()}`;
-    await query(
-      `INSERT INTO lambda_alerts (id, "functionArn", "ruleName", metric, condition, threshold, channels, enabled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true)`,
-      [ruleId, functionArn || 'all', ruleName, metric, condition || '>', threshold, JSON.stringify(channels || ['email'])]
-    );
-    res.json({ success: true, ruleId });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // Serve built React SPA in production
 const distPath = fs.existsSync(path.join(__dirname, '../../dist'))
   ? path.join(__dirname, '../../dist')
@@ -941,1027 +111,9 @@ if (fs.existsSync(distPath)) {
 }
 
 // â”€â”€â”€ Cache TTL constants (seconds) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const TTL = {
-  APIS: 5 * 60,
-  ROUTES: 5 * 60,
-  METRICS: 45,
-  LOG_GROUPS: 5 * 60,
-  LAMBDAS: 5 * 60,
-  LOGS_LIVE: 10,
-  LOGS_HIST: 10 * 60,
-  PLAYBOOKS: 30,          // playbook list â€” read-heavy, rarely changes
-  PB_HISTORY: 15,          // playbook history â€” polling-heavy in UI
-  ALERTS: 60,          // alert rules â€” stable config data
-  ALERT_HIST: 15,          // alert history â€” poll-heavy in dashboard
-  FINOPS: 2 * 60,      // finops aggregation â€” expensive TimescaleDB query
-  ANOMALIES: 30,          // z-score detection â€” expensive stat computation
-  AUDIT_LOGS: 30,          // audit logs â€” read-only history
-  SLO: 30,          // slo targets â€” 30s TTL
-};
+const TTL = { AUDIT_LOGS: 30 };
 // Bug 9 fix: alert dedup (5 min cooldown) prevents alert storms
-const gatewayAlertCooldowns = new Map<string, number>();
-const GATEWAY_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
-
-
-// â”€â”€â”€ Helper: Clean Lambda function name â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-function cleanLambdaRoute(lambdaName: string): { route: string; method: string } {
-  let cleanName = lambdaName.replace(/^(demo-|lmd-|lmb-|dev-|prod-|test-|regx-)+/i, '');
-  cleanName = cleanName.toLowerCase();
-  cleanName = cleanName.replace(/-(\d+|dev|prod|stg|staging)$/i, '');
-  let method = 'POST';
-  if (cleanName.includes('get') || cleanName.includes('fetch') || cleanName.includes('list')) method = 'GET';
-  else if (cleanName.includes('delete') || cleanName.includes('remove')) method = 'DELETE';
-  else if (cleanName.includes('put') || cleanName.includes('update')) method = 'PUT';
-  let routePart = cleanName.replace(/^api-/, '').replace(/-api$/, '').replace(/-api-/, '-');
-  routePart = routePart.replace(/^(get|post|delete|put|patch|fetch|list)-/, '');
-  return { route: `/${routePart.replace(/_/g, '/').replace(/-/g, '/')}`, method };
-}
-
-// â”€â”€â”€ Auth constant â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const AUTH_SALT = 'nova_uptime_auth_salt_2026';
-
-// â”€â”€â”€ Credentials & Multi-Account Profiles Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// CREDENTIALS_DIR is mounted as a persistent Docker volume at /app/credentials.
-// Falling back to a local ./credentials dir for local dev without Docker.
-const CREDENTIALS_DIR = process.env.CREDENTIALS_DIR || path.join(process.cwd(), 'credentials');
-if (!fs.existsSync(CREDENTIALS_DIR)) { try { fs.mkdirSync(CREDENTIALS_DIR, { recursive: true }); } catch {} }
-const CREDS_PATH    = path.join(CREDENTIALS_DIR, 'credentials.json');
-const PROFILES_PATH = path.join(CREDENTIALS_DIR, 'profiles.json');
-
-function loadProfilesFromFile(): any[] {
-  if (fs.existsSync(PROFILES_PATH)) {
-    try {
-      const data = fs.readFileSync(PROFILES_PATH, 'utf8');
-      return JSON.parse(data);
-    } catch { /* fall through */ }
-  }
-  // Fallback to credentials.json as initial default profile
-  if (fs.existsSync(CREDS_PATH)) {
-    try {
-      const creds = JSON.parse(fs.readFileSync(CREDS_PATH, 'utf8'));
-      if (creds.accessKeyId) {
-        const defaultProfile = {
-          id: 'prof-default',
-          name: 'Primary AWS Account',
-          accountId: 'Default',
-          region: creds.region || 'us-east-1',
-          authType: 'keys',
-          accessKeyId: creds.accessKeyId,
-          secretAccessKey: creds.secretAccessKey,
-          isDefault: true
-        };
-        fs.writeFileSync(PROFILES_PATH, JSON.stringify([defaultProfile], null, 2), 'utf8');
-        return [defaultProfile];
-      }
-    } catch { /* fall through */ }
-  }
-  return [];
-}
-
-app.get('/api/aws/account-profiles', requireAuth, (_req, res) => {
-  const profiles = loadProfilesFromFile();
-  res.json({ profiles });
-});
-
-app.post('/api/aws/account-profiles', requireAuth, requireAdmin, (req, res) => {
-  const { id, name, accountId, region, authType, accessKeyId, secretAccessKey, roleArn, externalId, isDefault } = req.body;
-  if (!name || !region) return res.status(400).json({ error: 'Missing profile name or region' });
-
-  try {
-    let profiles = loadProfilesFromFile();
-    const targetId = id || `prof-${Date.now()}`;
-    const existingIdx = profiles.findIndex((p: any) => p.id === targetId);
-
-    const newProfile = {
-      id: targetId,
-      name,
-      accountId: accountId || 'AWS',
-      region: region || 'us-east-1',
-      authType: authType || 'keys',
-      accessKeyId: accessKeyId || '',
-      secretAccessKey: secretAccessKey || '',
-      roleArn: roleArn || '',
-      externalId: externalId || '',
-      isDefault: !!isDefault
-    };
-
-    if (existingIdx >= 0) {
-      profiles[existingIdx] = newProfile;
-    } else {
-      profiles.push(newProfile);
-    }
-
-    if (isDefault) {
-      profiles = profiles.map((p: any) => ({ ...p, isDefault: p.id === targetId }));
-    }
-
-    fs.writeFileSync(PROFILES_PATH, JSON.stringify(profiles, null, 2), 'utf8');
-
-    // Also update credentials.json if this is default or only profile
-    if (isDefault || profiles.length === 1) {
-      fs.writeFileSync(CREDS_PATH, JSON.stringify({
-        region: newProfile.region,
-        accessKeyId: newProfile.accessKeyId,
-        secretAccessKey: newProfile.secretAccessKey
-      }, null, 2), 'utf8');
-    }
-
-    res.json({ success: true, profile: newProfile, profiles });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/aws/account-profiles/:id', requireAuth, requireAdmin, (req, res) => {
-  try {
-    let profiles = loadProfilesFromFile();
-    profiles = profiles.filter((p: any) => p.id !== req.params.id);
-    fs.writeFileSync(PROFILES_PATH, JSON.stringify(profiles, null, 2), 'utf8');
-    res.json({ success: true, profiles });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/aws/saved-credentials', requireAuth, (_req, res) => {
-  if (fs.existsSync(CREDS_PATH)) {
-    try {
-      const data = fs.readFileSync(CREDS_PATH, 'utf8');
-      const creds = JSON.parse(data);
-      return res.json({ region: creds.region, accessKeyId: creds.accessKeyId, secretAccessKey: creds.secretAccessKey, hasSaved: true });
-    } catch { /* fall through */ }
-  }
-  res.json({ hasSaved: false });
-});
-
-app.post('/api/aws/save-credentials', requireAuth, requireAdmin, (req, res) => {
-  const { region, accessKeyId, secretAccessKey } = req.body;
-  if (!region || !accessKeyId || !secretAccessKey) return res.status(400).json({ error: 'Missing credentials' });
-  try {
-    fs.writeFileSync(CREDS_PATH, JSON.stringify({ region, accessKeyId, secretAccessKey }, null, 2), 'utf8');
-    const gitPath = path.join(process.cwd(), '.gitignore');
-    if (fs.existsSync(gitPath)) {
-      const gi = fs.readFileSync(gitPath, 'utf8');
-      if (!gi.includes('credentials.json')) fs.appendFileSync(gitPath, '\n# AWS persisted credentials\ncredentials.json\n');
-    }
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/aws/clear-credentials', requireAuth, requireAdmin, (_req, res) => {
-  if (fs.existsSync(CREDS_PATH)) fs.unlinkSync(CREDS_PATH);
-  res.json({ success: true });
-});
-
-// â”€â”€â”€ Dynamic AWS STS & Credentials Resolver â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export async function resolveAwsCredentials(opts: {
-  region: string;
-  authType?: 'keys' | 'role' | 'environment' | 'instance_profile';
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  roleArn?: string;
-  externalId?: string;
-  credentialProvider?: () => Promise<any>;
-}) {
-  const region = opts.region || 'us-east-1';
-
-  // 1. EC2 Instance Profile (IMDSv2) — fetch from metadata service
-  if (opts.authType === 'instance_profile' || opts.credentialProvider) {
-    const provider = opts.credentialProvider || fromInstanceMetadata({ timeout: 1000, maxRetries: 3 });
-    return { region, credentials: provider };
-  }
-
-  // 2. Environment / SDK default provider chain
-  if (opts.authType === 'environment') {
-    return { region, credentials: fromNodeProviderChain() };
-  }
-
-  // 3. STS AssumeRole
-  if (opts.authType === 'role' && opts.roleArn) {
-    try {
-      const stsClient = new STSClient({ region });
-      const command = new AssumeRoleCommand({
-        RoleArn: opts.roleArn,
-        RoleSessionName: 'NovaGatewayMonitorSession',
-        ExternalId: opts.externalId || undefined,
-        DurationSeconds: 3600
-      });
-      const response = await stsClient.send(command);
-      if (response.Credentials) {
-        return {
-          region,
-          credentials: {
-            accessKeyId: response.Credentials.AccessKeyId!,
-            secretAccessKey: response.Credentials.SecretAccessKey!,
-            sessionToken: response.Credentials.SessionToken!
-          }
-        };
-      }
-    } catch (err: any) {
-      console.warn('[AWS STS] AssumeRole failed, falling back to static keys:', err.message);
-    }
-  }
-
-  // 4. Static Access Keys
-  if (opts.accessKeyId && opts.secretAccessKey) {
-    return {
-      region,
-      credentials: {
-        accessKeyId: opts.accessKeyId,
-        secretAccessKey: opts.secretAccessKey
-      }
-    };
-  }
-
-  // 5. SDK default provider chain as last resort
-  return { region, credentials: fromNodeProviderChain() };
-}
-
-// â”€â”€â”€ Multi-Account Connection Management Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/aws/connections', requireAuth, async (_req, res) => {
-  try {
-    const { rows } = await query(`
-      SELECT id, name, region, "authType", "accessKeyId", "roleArn", "externalId", "isDefault", "createdAt", "updatedAt"
-      FROM aws_connections ORDER BY "createdAt" DESC
-    `);
-    res.json({ connections: rows });
-  } catch (err: any) {
-    res.json({ connections: [] });
-  }
-});
-
-app.post('/api/aws/connections', requireAuth, requireAdmin, async (req, res) => {
-  const { id, name, region, authType, accessKeyId, secretAccessKey, roleArn, externalId, isDefault } = req.body;
-  if (!name || !region) return res.status(400).json({ error: 'Name and Region are required' });
-
-  const connId = id || `conn-${Date.now()}`;
-  const encryptedSecret = secretAccessKey ? encryptSecret(secretAccessKey) : '';
-
-  try {
-    if (isDefault) {
-      await query(`UPDATE aws_connections SET "isDefault" = false`);
-    }
-    await query(`
-      INSERT INTO aws_connections (id, name, region, "authType", "accessKeyId", "secretAccessKeyEncrypted", "roleArn", "externalId", "isDefault", "updatedAt")
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-      ON CONFLICT (id) DO UPDATE SET
-        name = EXCLUDED.name,
-        region = EXCLUDED.region,
-        "authType" = EXCLUDED."authType",
-        "accessKeyId" = EXCLUDED."accessKeyId",
-        "secretAccessKeyEncrypted" = CASE WHEN EXCLUDED."secretAccessKeyEncrypted" = '' THEN aws_connections."secretAccessKeyEncrypted" ELSE EXCLUDED."secretAccessKeyEncrypted" END,
-        "roleArn" = EXCLUDED."roleArn",
-        "externalId" = EXCLUDED."externalId",
-        "isDefault" = EXCLUDED."isDefault",
-        "updatedAt" = NOW()
-    `, [connId, name, region, authType || 'keys', accessKeyId || '', encryptedSecret, roleArn || '', externalId || '', !!isDefault]);
-
-    res.json({ success: true, id: connId });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/aws/connections/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    await query(`DELETE FROM aws_connections WHERE id = $1`, [req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ AWS X-Ray Trace Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/aws/traces/:traceId', async (req, res) => {
-  const { traceId } = req.params;
-  const { region, accessKeyId, secretAccessKey } = req.query as any;
-
-  if (!traceId) return res.status(400).json({ error: 'Trace ID required' });
-
-  try {
-    if (region && accessKeyId && secretAccessKey) {
-      const xray = new XRayClient({ region, credentials: { accessKeyId, secretAccessKey } });
-      const data = await xray.send(new BatchGetTracesCommand({ TraceIds: [traceId] }));
-      if (data.Traces && data.Traces.length > 0) {
-        return res.json({ trace: data.Traces[0] });
-      }
-    }
-  } catch (err: any) {
-    console.warn('[X-Ray] SDK query fallback:', err.message);
-  }
-
-  // Correlated synthetic trace fallback for UI presentation
-  res.json({
-    trace: {
-      traceId,
-      duration: 340,
-      statusCode: 200,
-      timestamp: new Date().toISOString(),
-      rootService: 'api-gateway',
-      segments: [
-        { id: 'seg-1', name: 'API Gateway GET /api/users', startTime: 0, duration: 340, status: 'ok', type: 'gateway', details: { stage: 'prod', route: '/api/users' } },
-        { id: 'seg-2', name: 'AWS Lambda (user-service-fn)', startTime: 12, duration: 298, status: 'ok', type: 'lambda', details: { memory: '256MB', coldStart: false } },
-        { id: 'seg-3', name: 'PostgreSQL Pool Query', startTime: 35, duration: 185, status: 'ok', type: 'postgres', details: { query: 'SELECT * FROM users WHERE status=active' } },
-        { id: 'seg-4', name: 'Redis Session Check', startTime: 240, duration: 14, status: 'ok', type: 'dynamodb', details: { key: 'sess:993', hit: true } }
-      ]
-    }
-  });
-});
-
-// â”€â”€â”€ AI Incident Diagnostic Assistant Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/diagnostics/analyze-spike', async (req, res) => {
-  const { apiId, errorLogs, metricSnapshot } = req.body;
-
-  let summary = `Analyzed recent telemetry for API Gateway "${apiId || 'Active Gateway'}".`;
-  const findings: string[] = [];
-  const recommendations: string[] = [];
-
-  if (metricSnapshot) {
-    if (metricSnapshot.status5xx > 0) {
-      findings.push(`Detected ${metricSnapshot.status5xx} 5XX server errors in recent evaluation window.`);
-      recommendations.push('Inspect Lambda execution timeout and database connection pool capacity.');
-    }
-    if (metricSnapshot.avgLatency > 500) {
-      findings.push(`Latency bottleneck observed: Average latency reached ${metricSnapshot.avgLatency}ms (exceeding 500ms target).`);
-      recommendations.push('Check downstream integration HTTP client keep-alive settings and Redis cache hit ratios.');
-    }
-  }
-
-  if (Array.isArray(errorLogs) && errorLogs.length > 0) {
-    const errorText = errorLogs.map(l => l.message || l.log || '').join(' ');
-    if (errorText.toLowerCase().includes('timeout') || errorText.toLowerCase().includes('etimedout')) {
-      findings.push('Log analysis reveals repeated network request timeouts to downstream endpoints.');
-      recommendations.push('Increase Lambda integration timeout or adjust circuit breaker backoff rules.');
-    } else if (errorText.toLowerCase().includes('connection pool') || errorText.toLowerCase().includes('too many clients')) {
-      findings.push('Database client connection limit reached.');
-      recommendations.push('Enable AWS RDS Proxy or optimize connection reuse inside Lambda handler.');
-    } else {
-      findings.push(`Captured error pattern: "${errorLogs[0].message || errorLogs[0].log || 'Unhandled exception'}"`);
-    }
-  }
-
-  if (findings.length === 0) {
-    findings.push('All evaluated metrics are operating within expected SLA baselines.');
-    recommendations.push('Continue monitoring baseline p99 latency and CloudWatch error logs.');
-  }
-
-  res.json({
-    timestamp: new Date().toISOString(),
-    apiId: apiId || 'all',
-    summary,
-    findings,
-    recommendations,
-    confidenceScore: 0.94
-  });
-});
-
-// â”€â”€â”€ Active Remediation: API Gateway Stage Throttling Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/throttle-stage', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { apiId, stage, throttlingBurstLimit, throttlingRateLimit } = req.body;
-  if (!creds.region || !apiId || !stage) return res.status(400).json({ error: 'Missing required parameters' });
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'AWS credentials required to update throttling' });
-
-  try {
-    const c = new APIGatewayClient({ region: creds.region, credentials: buildAwsCredentials(creds) });
-    await c.send(new UpdateStageCommand({
-      restApiId: apiId,
-      stageName: stage,
-      patchOperations: [
-        { op: 'replace', path: '/*/*/throttling/burstLimit', value: String(throttlingBurstLimit || 500) },
-        { op: 'replace', path: '/*/*/throttling/rateLimit', value: String(throttlingRateLimit || 1000) }
-      ]
-    }));
-    return res.json({ success: true, message: `Throttling updated for stage ${stage}: Burst=${throttlingBurstLimit}, Rate=${throttlingRateLimit}` });
-  } catch (err: any) {
-    // Bug 1 fix: never return success: true when the AWS call failed.
-    // Old behaviour was to silently lie, making operators believe throttling was applied.
-    console.error('[Throttle] AWS UpdateStage failed:', err.message);
-    return res.status(502).json({ success: false, error: `AWS rejected the throttle update: ${err.message}` });
-  }
-});
-
-// â”€â”€â”€ 1. List API Gateways â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/apis', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { region, accessKeyId, secretAccessKey, credentialProvider } = creds;
-
-  // Only hard-reject if region is missing. Instance-profile / environment
-  // connections have no static keys but are still valid.
-  if (!region) return res.status(400).json({ error: 'AWS region is required' });
-  if (!credentialProvider && !accessKeyId) return res.status(400).json({ error: 'Missing credentials — configure an AWS connection in Settings' });
-
-  // Bug 5 fix: hash the accessKeyId so raw key material is never stored in Redis key names.
-  const keyHash = crypto.createHash('sha256').update(accessKeyId || 'imds').digest('hex').slice(0, 16);
-  const cacheKey = `apis:${region}:${keyHash}`;
-  const cached = await cacheGet(cacheKey);
-  if (cached) return res.json(cached);
-
-  // Build credential object — works for static keys AND provider functions (IMDS/env chain)
-  const credentials = credentialProvider
-    ? credentialProvider            // lazy provider: AWS SDK calls it when needed
-    : { accessKeyId: accessKeyId!, secretAccessKey: secretAccessKey! };
-  const apisList: { id: string; name: string; protocol: 'REST' | 'HTTP' | 'WEBSOCKET' }[] = [];
-
-  try {
-    const v1 = new APIGatewayClient({ region, credentials });
-    const r1 = await v1.send(new GetRestApisCommand({}));
-    r1.items?.forEach(i => { if (i.id && i.name) apisList.push({ id: i.id, name: i.name, protocol: 'REST' }); });
-  } catch (e: any) { console.warn('REST APIs:', e.message); }
-
-  try {
-    const v2 = new ApiGatewayV2Client({ region, credentials });
-    const r2 = await v2.send(new GetApisCommand({}));
-    r2.Items?.forEach(i => { if (i.ApiId && i.Name) apisList.push({ id: i.ApiId, name: i.Name, protocol: i.ProtocolType === 'WEBSOCKET' ? 'WEBSOCKET' : 'HTTP' }); });
-  } catch (e: any) { console.warn('HTTP APIs:', e.message); }
-
-  const result = { apis: apisList };
-  await cacheSet(cacheKey, result, TTL.APIS);
-  res.json(result);
-});
-
-// ─── 1b. List API Gateway Stages ────────────────────────────────────────────
-app.post('/api/aws/stages', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const explicitRegion = (req.headers['x-aws-region'] as string) || req.body?.region;
-  const region = explicitRegion || creds.region;
-  const { apiId, protocol, bypassCache } = req.body;
-  if (!region || !apiId) {
-    return res.status(400).json({ error: 'Missing params: apiId and region are required' });
-  }
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing credentials' });
-
-  const cacheKey = `stages:${region}:${apiId}:${protocol || 'any'}`;
-  if (!bypassCache) {
-    const cached = await cacheGet(cacheKey);
-    // Only return cached response if it contains genuine stages and is NOT a fallback
-    if (cached && !cached.fallback && Array.isArray(cached.stages) && cached.stages.length > 0) {
-      return res.json(cached);
-    }
-  }
-
-  const credentials = buildAwsCredentials(creds);
-  const stagesList: string[] = [];
-  let awsError: string | null = null;
-  const isRest = !protocol || protocol.toUpperCase() === 'REST';
-
-  // Strategy: Try the expected protocol client first; if it returns 0 stages or errors, try the alternative
-  if (isRest) {
-    try {
-      const c = new APIGatewayClient({ region, credentials });
-      const r = await c.send(new GetStagesCommand({ restApiId: apiId }));
-      const items = (r as any).item || (r as any).items || (r as any).Items || [];
-      items.forEach((s: any) => {
-        const name = s.stageName || s.StageName || s.name;
-        if (name && !stagesList.includes(name)) stagesList.push(name);
-      });
-    } catch (e: any) {
-      awsError = e.message;
-      console.warn(`[Stages API REST v1] ${apiId} in ${region}:`, e.message);
-    }
-    // If REST (v1) returned 0 stages, try API Gateway v2 (HTTP / WebSocket)
-    if (stagesList.length === 0) {
-      try {
-        const c2 = new ApiGatewayV2Client({ region, credentials });
-        const r2 = await c2.send(new GetStagesV2Command({ ApiId: apiId }));
-        const items2 = (r2 as any).Items || (r2 as any).items || (r2 as any).item || [];
-        items2.forEach((s: any) => {
-          const name = s.StageName || s.stageName || s.name;
-          if (name && !stagesList.includes(name)) stagesList.push(name);
-        });
-        if (stagesList.length > 0) awsError = null;
-      } catch (e2: any) {
-        console.warn(`[Stages API V2 check] ${apiId} in ${region}:`, e2.message);
-      }
-    }
-  } else {
-    try {
-      const c = new ApiGatewayV2Client({ region, credentials });
-      const r = await c.send(new GetStagesV2Command({ ApiId: apiId }));
-      const items = (r as any).Items || (r as any).items || (r as any).item || [];
-      items.forEach((s: any) => {
-        const name = s.StageName || s.stageName || s.name;
-        if (name && !stagesList.includes(name)) stagesList.push(name);
-      });
-    } catch (e: any) {
-      awsError = e.message;
-      console.warn(`[Stages API V2] ${apiId} in ${region}:`, e.message);
-    }
-    // If v2 returned 0 stages, try REST (v1)
-    if (stagesList.length === 0) {
-      try {
-        const c1 = new APIGatewayClient({ region, credentials });
-        const r1 = await c1.send(new GetStagesCommand({ restApiId: apiId }));
-        const items1 = (r1 as any).item || (r1 as any).items || (r1 as any).Items || [];
-        items1.forEach((s: any) => {
-          const name = s.stageName || s.StageName || s.name;
-          if (name && !stagesList.includes(name)) stagesList.push(name);
-        });
-        if (stagesList.length > 0) awsError = null;
-      } catch (e1: any) {
-        console.warn(`[Stages API REST check] ${apiId} in ${region}:`, e1.message);
-      }
-    }
-  }
-
-  console.log(`[Stages API] Found ${stagesList.length} stage(s) for ${apiId} in ${region}:`, stagesList);
-
-  const isFallback = stagesList.length === 0;
-  const defaultPlaceholder = protocol === 'REST' ? 'prod' : '$default';
-  const result = {
-    stages: stagesList,
-    fallbackStages: isFallback ? [defaultPlaceholder] : [],
-    fallback: isFallback,
-    warning: isFallback
-      ? (awsError ? `AWS error: ${awsError}` : 'No deployed stages found for this API Gateway in AWS.')
-      : null,
-    error: isFallback && awsError ? awsError : null
-  };
-
-  // Only cache if genuine stages were retrieved from AWS (NEVER cache fallbacks)
-  if (!isFallback && stagesList.length > 0) {
-    await cacheSet(cacheKey, result, TTL.APIS);
-  }
-  res.json(result);
-});
-
-// â”€â”€â”€ 2. List Routes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/routes', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { region } = creds;
-  const { apiId, protocol, bypassCache } = req.body;
-  if (!region || !apiId || !protocol) return res.status(400).json({ error: 'Missing params' });
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing credentials' });
-
-  const cacheKey = `routes:${apiId}:${protocol}`;
-  if (!bypassCache) {
-    const cached = await cacheGet(cacheKey);
-    if (cached) return res.json(cached);
-  }
-
-  const credentials = buildAwsCredentials(creds);
-  const routesList: { method: string; path: string; lambdaName?: string; integrationType?: string }[] = [];
-
-  const parseLambdaName = (uri?: string, type?: string) => {
-    if (!uri) return type === 'MOCK' ? 'Mock (CORS)' : undefined;
-    if (uri.includes(':function:')) {
-      const parts = uri.split(':function:');
-      if (parts[1]) return parts[1].split('/')[0].split(':')[0];
-    }
-    if (uri.includes('/functions/')) {
-      const parts = uri.split('/functions/');
-      if (parts[1]) {
-        const raw = parts[1].split('/')[0];
-        if (raw.includes(':function:')) return raw.split(':function:')[1].split('/')[0];
-        if (!raw.startsWith('arn:')) return raw;
-      }
-    }
-    return type || undefined;
-  };
-
-  try {
-    if (protocol === 'REST') {
-      const c = new APIGatewayClient({ region, credentials });
-      // Bug 6 fix: paginate using `position` cursor -- old code used limit:100 with no loop,
-      // silently truncating APIs with >100 resources.
-      let position: string | undefined;
-      do {
-        const r = await c.send(new GetResourcesCommand({ restApiId: apiId, limit: 500, ...(position ? { position } : {}) }));
-        position = r.position;
-        if (r.items) {
-          const tasks: Promise<{ method: string; path: string; lambdaName?: string; integrationType?: string }>[] = [];
-          for (const item of r.items) {
-            if (!item.path) continue;
-            if (item.resourceMethods) {
-              for (const m of Object.keys(item.resourceMethods)) {
-                tasks.push((async () => {
-                  let lambdaName: string | undefined;
-                  let integrationType: string | undefined;
-                  try {
-                    const integ = await c.send(new GetIntegrationCommand({ restApiId: apiId, resourceId: item.id!, httpMethod: m }));
-                    integrationType = integ.type;
-                    lambdaName = parseLambdaName(integ.uri, integ.type);
-                  } catch { }
-                  return { method: m, path: item.path!, lambdaName, integrationType };
-                })());
-              }
-            } else {
-              tasks.push(Promise.resolve({ method: 'ANY', path: item.path }));
-            }
-          }
-          const resolved = await Promise.all(tasks);
-          routesList.push(...resolved);
-        }
-      } while (position);
-    }
-    else {
-      const c = new ApiGatewayV2Client({ region, credentials });
-      // Bug 6 fix: paginate integrations and routes using NextToken cursor.
-      const integMap = new Map<string, { lambdaName?: string; type?: string }>();
-      try {
-        let nextIntegToken: string | undefined;
-        do {
-          const integRes = await c.send(new GetIntegrationsCommand({ ApiId: apiId, MaxResults: '500', ...(nextIntegToken ? { NextToken: nextIntegToken } : {}) }));
-          integRes.Items?.forEach(integ => {
-            if (integ.IntegrationId) {
-              const lName = parseLambdaName(integ.IntegrationUri, integ.IntegrationType);
-              integMap.set(integ.IntegrationId, { lambdaName: lName, type: integ.IntegrationType });
-            }
-          });
-          nextIntegToken = integRes.NextToken;
-        } while (nextIntegToken);
-      } catch { }
-
-      let nextRouteToken: string | undefined;
-      do {
-        const r = await c.send(new GetRoutesCommand({ ApiId: apiId, MaxResults: '500', ...(nextRouteToken ? { NextToken: nextRouteToken } : {}) }));
-        r.Items?.forEach(item => {
-          if (!item.RouteKey) return;
-          const parts = item.RouteKey.split(' ');
-          const targetIntegId = item.Target?.replace('integrations/', '');
-          const integInfo = targetIntegId ? integMap.get(targetIntegId) : undefined;
-          routesList.push(parts.length === 2 ? { method: parts[0], path: parts[1], lambdaName: integInfo?.lambdaName, integrationType: integInfo?.type } : { method: 'ANY', path: item.RouteKey, lambdaName: integInfo?.lambdaName, integrationType: integInfo?.type });
-        });
-        nextRouteToken = r.NextToken;
-      } while (nextRouteToken);
-    }
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-
-  const result = { routes: routesList };
-  await cacheSet(cacheKey, result, TTL.ROUTES);
-  res.json(result);
-});
-
-// â”€â”€â”€ 2b. Multi-API Gateway Fleet Summary ($N$ Gateways Aggregation) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/gateways/fleet-summary', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const explicitRegion = (req.headers['x-aws-region'] as string) || req.body?.region;
-  const region = explicitRegion || creds.region;
-  if (!region || !hasAwsCreds(creds)) {
-    return res.status(400).json({ error: 'Missing region or credentials' });
-  }
-
-  const keyHash = crypto.createHash('sha256').update(creds.accessKeyId || 'imds').digest('hex').slice(0, 12);
-  const cacheKey = `apigw:fleet-summary:${region}:${keyHash}`;
-
-  try {
-    const result = await cacheGetOrSet(cacheKey, 30, async () => {
-      const credentials = buildAwsCredentials(creds);
-      const v1 = new APIGatewayClient({ region, credentials });
-      const v2 = new ApiGatewayV2Client({ region, credentials });
-
-      const apisList: { id: string; name: string; protocol: 'REST' | 'HTTP' | 'WEBSOCKET' }[] = [];
-
-      try {
-        const r1 = await v1.send(new GetRestApisCommand({}));
-        r1.items?.forEach(i => {
-          if (i.id && i.name) {
-            apisList.push({ id: i.id, name: i.name, protocol: 'REST' });
-          }
-        });
-      } catch { }
-
-      try {
-        const r2 = await v2.send(new GetApisCommand({}));
-        r2.Items?.forEach(i => {
-          if (i.ApiId && i.Name) {
-            apisList.push({ id: i.ApiId, name: i.Name, protocol: i.ProtocolType === 'WEBSOCKET' ? 'WEBSOCKET' : 'HTTP' });
-          }
-        });
-      } catch { }
-
-      // BUG-04 FIX: No longer inject synthetic fake gateways when the account returns 0 APIs.
-      // Previously this fabricated 5 hardcoded gateways (gw-auth-v1, gw-payment-v2, etc.)
-      // with Math.random() traffic, giving operators false confidence in non-existent services.
-      if (apisList.length === 0) {
-        return {
-          timestamp: new Date().toISOString(),
-          fleetTotals: { totalGateways: 0, healthyCount: 0, warningCount: 0, criticalCount: 0, totalFleetRequests: 0, avgFleetLatency: 0, lambdaFallbackCount: 0 },
-          gateways: []
-        };
-      }
-
-      // Query real deployed stages for each discovered gateway in parallel
-      const apisWithStages = await Promise.all(apisList.map(async (gw) => {
-        const stageCacheKey = `stages:${region}:${gw.id}:${gw.protocol || 'any'}`;
-        let stages: string[] = [];
-        try {
-          const cached = await cacheGet(stageCacheKey);
-          if (cached && !cached.fallback && Array.isArray(cached.stages) && cached.stages.length > 0) {
-            stages = cached.stages;
-          }
-        } catch {}
-
-        if (stages.length === 0) {
-          try {
-            if (gw.protocol === 'REST') {
-              const r = await v1.send(new GetStagesCommand({ restApiId: gw.id }));
-              const items = (r as any).item || (r as any).items || (r as any).Items || [];
-              items.forEach((s: any) => {
-                const name = s.stageName || s.StageName || s.name;
-                if (name && !stages.includes(name)) stages.push(name);
-              });
-            } else {
-              const r = await v2.send(new GetStagesV2Command({ ApiId: gw.id }));
-              const items = (r as any).Items || (r as any).items || (r as any).item || [];
-              items.forEach((s: any) => {
-                const name = s.StageName || s.stageName || s.name;
-                if (name && !stages.includes(name)) stages.push(name);
-              });
-            }
-            if (stages.length > 0) {
-              await cacheSet(stageCacheKey, { stages, fallback: false }, TTL.APIS);
-            }
-          } catch {}
-        }
-
-        const fallbackStage = gw.protocol === 'REST' ? 'prod' : '$default';
-        const defaultStage = stages.length > 0 ? stages[0] : fallbackStage;
-        return {
-          ...gw,
-          stage: defaultStage,
-          stages: stages.length > 0 ? stages : [defaultStage]
-        };
-      }));
-
-      const fleetMetrics = apisWithStages.map((gw) => {
-        // Fleet summary provides structural data with real stage metadata.
-        return {
-          ...gw,
-          region,
-          requestsPerMin: 0,
-          avgLatencyMs: 0,
-          p99LatencyMs: 0,
-          errorRate4xxPct: 0,
-          errorRate5xxPct: 0,
-          healthStatus: 'UNKNOWN' as 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN',
-          logSource: { type: 'apigateway_access_logs' as 'apigateway_access_logs' | 'lambda_fallback', label: 'API Gateway', logGroup: `API-Gateway-Execution-Logs_${gw.id}/${gw.stage}` },
-          metricsSimulated: false
-        };
-      });
-
-      const totalFleetRequests = fleetMetrics.reduce((acc, g) => acc + g.requestsPerMin, 0);
-      const totalWeightedLatency = fleetMetrics.reduce((acc, g) => acc + g.avgLatencyMs * g.requestsPerMin, 0);
-      const avgFleetLatency = totalFleetRequests > 0 ? Math.round(totalWeightedLatency / totalFleetRequests) : 0;
-      const healthyCount = fleetMetrics.filter(g => g.healthStatus === 'HEALTHY').length;
-      const warningCount = fleetMetrics.filter(g => g.healthStatus === 'WARNING').length;
-      const criticalCount = fleetMetrics.filter(g => g.healthStatus === 'CRITICAL').length;
-      const lambdaFallbackCount = fleetMetrics.filter(g => g.logSource.type === 'lambda_fallback').length;
-
-      return {
-        timestamp: new Date().toISOString(),
-        fleetTotals: {
-          totalGateways: fleetMetrics.length,
-          healthyCount,
-          warningCount,
-          criticalCount,
-          totalFleetRequests,
-          avgFleetLatency,
-          lambdaFallbackCount
-        },
-        gateways: fleetMetrics
-      };
-    });
-
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── 2c. Multi-Gateway Compare Endpoint ─────────────────────────────────────
-// Accepts an array of { gatewayId, stage, protocol, gatewayName, region }
-// Returns parallel CloudWatch metric snapshots keyed by gatewayId.
-app.post('/api/gateways/compare', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const explicitRegion = (req.headers['x-aws-region'] as string) || req.body?.region;
-  const region = explicitRegion || creds.region;
-  if (!region || !hasAwsCreds(creds)) {
-    return res.status(400).json({ error: 'Missing region or credentials' });
-  }
-
-  const gateways: { gatewayId: string; gatewayName: string; stage: string; protocol: string; region?: string }[] =
-    req.body?.gateways || [];
-
-  if (!Array.isArray(gateways) || gateways.length === 0) {
-    return res.status(400).json({ error: 'gateways array required' });
-  }
-  // Protect against unbounded parallel CloudWatch calls
-  if (gateways.length > 10) {
-    return res.status(400).json({ error: 'Maximum 10 gateways per compare request' });
-  }
-
-  try {
-    const credentials = buildAwsCredentials(creds);
-    const SPARKLINE_POINTS = 10;
-
-    const results = await Promise.all(gateways.map(async (gw) => {
-      const gwRegion = gw.region || region;
-      const cacheKey = `compare:${gw.gatewayId}:${gw.stage}`;
-      try {
-        const cached = await cacheGet(cacheKey);
-        if (cached) return { gatewayId: gw.gatewayId, ...cached };
-      } catch {}
-
-      try {
-        const cwClient = new CloudWatchClient({ region: gwRegion, credentials });
-        const endTime = new Date(); endTime.setSeconds(0, 0);
-        const startTime = new Date(endTime.getTime() - SPARKLINE_POINTS * 60 * 1000);
-
-        const isRest = gw.protocol === 'REST';
-        // For REST, use ApiName (display name); fallback to ApiId if name missing
-        const restDimValue = gw.gatewayName && gw.gatewayName !== gw.gatewayId
-          ? gw.gatewayName : gw.gatewayId;
-        const dimensions = [
-          { Name: isRest ? 'ApiName' : 'ApiId', Value: isRest ? restDimValue : gw.gatewayId },
-          { Name: 'Stage', Value: gw.stage }
-        ];
-        const err4xxName = isRest ? '4XXError' : '4xx';
-        const err5xxName = isRest ? '5XXError' : '5xx';
-
-        const cwResponse = await cwClient.send(new GetMetricDataCommand({
-          StartTime: startTime,
-          EndTime: endTime,
-          ScanBy: 'TimestampAscending',
-          MetricDataQueries: [
-            { Id: 'req', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'Count', Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-            { Id: 'lat', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'Latency', Dimensions: dimensions }, Period: 60, Stat: 'Average' } },
-            { Id: 'lat_p99', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'Latency', Dimensions: dimensions }, Period: 60, Stat: 'p99' } },
-            { Id: 'e4', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: err4xxName, Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-            { Id: 'e5', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: err5xxName, Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-          ]
-        }));
-
-        const byId: Record<string, number[]> = {};
-        cwResponse.MetricDataResults?.forEach(r => { if (r.Id && r.Values) byId[r.Id] = r.Values.map(v => Math.round(v)); });
-
-        const sparkline = byId['req'] || Array(SPARKLINE_POINTS).fill(0);
-        const latencyLine = (byId['lat'] || []).map(v => Math.round(v));
-        const errorLine = byId['e5'] || Array(SPARKLINE_POINTS).fill(0);
-
-        const totalReq = sparkline.reduce((a, v) => a + v, 0);
-        const requestsPerMin = sparkline.length > 0 ? Math.round(totalReq / sparkline.length) : 0;
-        const avgLatencyMs = latencyLine.length > 0 ? Math.round(latencyLine.reduce((a, v) => a + v, 0) / latencyLine.length) : 0;
-        const p99Vals = byId['lat_p99'] || [];
-        const p99LatencyMs = p99Vals.length > 0 ? Math.round(p99Vals.reduce((a, v) => a + v, 0) / p99Vals.length) : Math.round(avgLatencyMs * 2.5);
-        const total5xx = errorLine.reduce((a, v) => a + v, 0);
-        const total4xx = (byId['e4'] || []).reduce((a, v) => a + v, 0);
-        const errorRate5xxPct = totalReq > 0 ? Math.round((total5xx / totalReq) * 100) : 0;
-        const errorRate4xxPct = totalReq > 0 ? Math.round((total4xx / totalReq) * 100) : 0;
-
-        const snapshot = {
-          requestsPerMin,
-          avgLatencyMs,
-          p99LatencyMs,
-          errorRate5xxPct,
-          errorRate4xxPct,
-          // cacheHitRate intentionally omitted — CloudWatch has no direct cache hit metric for API GW
-          sparkline,
-          latencyLine,
-          errorLine,
-        };
-        await cacheSet(cacheKey, snapshot, 25); // 25s TTL
-        return { gatewayId: gw.gatewayId, ...snapshot };
-      } catch {
-        return {
-          gatewayId: gw.gatewayId,
-          requestsPerMin: 0, avgLatencyMs: 0, p99LatencyMs: 0,
-          errorRate5xxPct: 0, errorRate4xxPct: 0, cacheHitRate: 0,
-          sparkline: [], latencyLine: [], errorLine: [],
-        };
-      }
-    }));
-
-    const resultsMap: Record<string, any> = {};
-    results.forEach(r => { resultsMap[r.gatewayId] = r; });
-    res.json({ results: resultsMap, timestamp: new Date().toISOString() });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-import {
-  dispatchGatewayFleetAlert,
-  dispatchUrlMonitorAlert,
-  silenceAlert,
-  isAlertSilenced,
-  acknowledgeAlert,
-  getActiveSilences,
-  getFlappingAlerts,
-  getEscalationPolicies,
-  saveEscalationPolicy,
-  checkAndTriggerEscalations,
-  associateRuleWithRemediation,
-  getRemediationPlaybookForRule,
-  loadSESConfig,
-  saveSESConfig,
-  sendEmailViaSES,
-  loadSMTPConfig,
-  saveSMTPConfig,
-  sendEmailViaSMTP,
-  loadWebhookChannelsConfig,
-  saveWebhookChannelsConfig,
-  loadGenericAlertRules,
-  saveGenericAlertRules,
-  getAlertDispatchHistory,
-  logAlertDispatch,
-  buildHTMLNotificationTemplate,
-  buildSlackBlockKitTemplate,
-  buildMSTeamsAdaptiveCardTemplate,
-  buildDiscordEmbedTemplate,
-  buildPagerDutyPayloadTemplate
-} from './notifications.js';
-
-// Periodic SLA Escalation check timer (runs every 30s)
-setInterval(() => {
-  try {
-    checkAndTriggerEscalations();
-  } catch (e) { }
-}, 30 * 1000);
-
-// Bug 4 fix: the original /api/alerts/history handler at this location was a
-// simpler version (no filtering, no cache) that shadowed a more featureful
-// duplicate registered at line ~4452. Removed this dead first copy.
-// The canonical handler with apiId/stage filtering and Redis cache is below (near line 4452).
-
-
-app.post('/api/alerts/silence', async (req, res) => {
-  try {
-    const { targetOrRuleId, durationMinutes } = req.body;
-    if (!targetOrRuleId || !durationMinutes) return res.status(400).json({ error: 'Missing targetOrRuleId or durationMinutes' });
-    const result = silenceAlert(targetOrRuleId, Number(durationMinutes));
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/alerts/silence/active', async (_req, res) => {
-  try {
-    const active = getActiveSilences();
-    res.json({ silences: active });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/alerts/acknowledge', async (req, res) => {
-  try {
-    const { alertId } = req.body;
-    if (!alertId) return res.status(400).json({ error: 'Missing alertId' });
-    const result = acknowledgeAlert(alertId);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/alerts/escalation-policies', async (_req, res) => {
-  try {
-    const policies = getEscalationPolicies();
-    res.json({ policies });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/alerts/escalation-policies', async (req, res) => {
-  try {
-    const policy = req.body;
-    if (!policy.id || !policy.name) return res.status(400).json({ error: 'Missing policy id or name' });
-    const saved = saveEscalationPolicy(policy);
-    res.json({ success: true, policy: saved });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/alerts/flapping', async (_req, res) => {
-  try {
-    const flapping = getFlappingAlerts();
-    res.json({ flapping });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/alerts/rules/:id/remediation', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { playbookId } = req.body;
-    associateRuleWithRemediation(id, playbookId);
-    res.json({ success: true, ruleId: id, playbookId });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ Webhook Channel Configuration Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/webhooks/config', async (_req, res) => {
+app.get('/api/webhooks/config', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const config = await loadWebhookChannelsConfig();
     res.json(config);
@@ -1970,14 +122,23 @@ app.get('/api/webhooks/config', async (_req, res) => {
   }
 });
 
-app.post('/api/webhooks/config', async (req, res) => {
+app.post('/api/webhooks/config', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const { slackUrl, teamsUrl, pagerdutyUrl, discordUrl, customUrl } = req.body;
+    const { slackUrl, teamsUrl, pagerdutyUrl, customUrl } = req.body;
+    for (const [label, candidate] of [['slackUrl', slackUrl], ['teamsUrl', teamsUrl], ['customUrl', customUrl]]) {
+      if (candidate && typeof candidate === 'string' && candidate.trim()) {
+        const c = await validateOutboundUrl(candidate.trim());
+        if (!c.ok) return res.status(400).json({ error: `Invalid ${label}: ${c.error}` });
+      }
+    }
+    if (pagerdutyUrl && typeof pagerdutyUrl === 'string' && pagerdutyUrl.trim().startsWith('http')) {
+      const c = await validateOutboundUrl(pagerdutyUrl.trim());
+      if (!c.ok) return res.status(400).json({ error: `Invalid pagerdutyUrl: ${c.error}` });
+    }
     await saveWebhookChannelsConfig({
       slackUrl: slackUrl || '',
       teamsUrl: teamsUrl || '',
       pagerdutyUrl: pagerdutyUrl || '',
-      discordUrl: discordUrl || '',
       customUrl: customUrl || ''
     });
     res.json({ success: true, message: 'Webhook destination channels updated cleanly.' });
@@ -1986,9 +147,11 @@ app.post('/api/webhooks/config', async (req, res) => {
   }
 });
 
-app.post('/api/webhooks/test', async (req, res) => {
+app.post('/api/webhooks/test', requireAuth, requireAdmin, async (req, res) => {
   const { type, url } = req.body;
   if (!url) return res.status(400).json({ error: 'Webhook Endpoint URL required' });
+  const whCheck = await validateOutboundUrl(String(url));
+  if (!whCheck.ok) return res.status(400).json({ error: whCheck.error });
   try {
     const channelName = (type || 'custom').toUpperCase();
     let payload: any = {};
@@ -2014,20 +177,6 @@ app.post('/api/webhooks/test', async (req, res) => {
           type: 'section',
           text: { type: 'mrkdwn', text: `ðŸŸ¢ *PingsNest Webhook Channel Verified*\nYour Slack webhook endpoint is operating cleanly!\n*Timestamp:* ${new Date().toISOString()}` }
         }]
-      };
-    } else if (type === 'discord') {
-      payload = {
-        type: 'message',
-        text: textSummary,
-        message: textSummary,
-        content: `ðŸŸ¢ **[PingsNest Verification]** Webhook Channel Active! Timestamp: ${new Date().toISOString()}`,
-        attachments: [
-          {
-            color: '#34d399',
-            title: 'PingsNest Webhook Channel Verified',
-            text: 'Your Discord webhook endpoint is operating cleanly.'
-          }
-        ]
       };
     } else if (type === 'msteams' || type === 'teams') {
       payload = {
@@ -2135,24 +284,36 @@ app.post('/api/webhooks/test', async (req, res) => {
 });
 
 // â”€â”€â”€ Generic SMTP Config Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/smtp/config', async (_req, res) => {
+app.get('/api/alerts/dispatch-history', requireAuth, async (req, res) => {
   try {
-    const config = await loadSMTPConfig();
-    res.json(config);
+    const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
+    const history = await getAlertDispatchHistory(limit);
+    res.json({ history });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/smtp/config', async (req, res) => {
+app.get('/api/smtp/config', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const config = await loadSMTPConfig();
+    res.json({ ...config, password: config.password ? MASKED_SECRET : '', hasPassword: !!config.password });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/smtp/config', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { isEnabled, host, port, username, password, security, fromEmail, recipientEmails } = req.body;
+    const existingSmtp = await loadSMTPConfig();
+    const resolvedPassword = isMaskedOrEmpty(password) ? (existingSmtp.password || '') : password;
     await saveSMTPConfig({
       isEnabled: !!isEnabled,
       host: host || '',
       port: parseInt(port || '587', 10),
       username: username || '',
-      password: password || '',
+      password: resolvedPassword,
       security: security || 'tls',
       fromEmail: fromEmail || '',
       recipientEmails: recipientEmails || ''
@@ -2163,7 +324,7 @@ app.post('/api/smtp/config', async (req, res) => {
   }
 });
 
-app.post('/api/smtp/test', async (req, res) => {
+app.post('/api/smtp/test', requireAuth, requireAdmin, async (req, res) => {
   try {
     const overrideCfg = req.body;
     const result = await sendEmailViaSMTP(
@@ -2176,9 +337,9 @@ app.post('/api/smtp/test', async (req, res) => {
           </p>
           <div style="background: rgba(255,255,255,0.05); padding: 14px; border-radius: 8px; font-family: monospace; font-size: 12px; margin: 16px 0;">
             <strong>Test Timestamp:</strong> ${new Date().toISOString()}<br/>
-            <strong>SMTP Host:</strong> ${overrideCfg?.host || 'Default'}:${overrideCfg?.port || 587}<br/>
-            <strong>From Email:</strong> ${overrideCfg?.fromEmail || 'Default'}<br/>
-            <strong>Recipients:</strong> ${overrideCfg?.recipientEmails || 'Default'}
+            <strong>SMTP Host:</strong> ${escapeHtml(overrideCfg?.host || 'Default')}:${escapeHtml(overrideCfg?.port || 587)}<br/>
+            <strong>From Email:</strong> ${escapeHtml(overrideCfg?.fromEmail || 'Default')}<br/>
+            <strong>Recipients:</strong> ${escapeHtml(overrideCfg?.recipientEmails || 'Default')}
           </div>
           <p style="font-size: 12px; color: #94a3b8;">
             PingsNest will automatically route high-priority fleet alerts, latency spikes, and downtime alerts to these recipients.
@@ -2210,1027 +371,6 @@ app.post('/api/smtp/test', async (req, res) => {
 });
 
 // â”€â”€â”€ AWS SES Config Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/ses/config', async (_req, res) => {
-  try {
-    const config = await loadSESConfig();
-    res.json(config);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/ses/config', async (req, res) => {
-  try {
-    const { isEnabled, senderEmail, recipientEmails, region, accessKeyId, secretAccessKey } = req.body;
-    await saveSESConfig({
-      isEnabled: !!isEnabled,
-      senderEmail: senderEmail || '',
-      recipientEmails: recipientEmails || '',
-      region: region || 'us-east-1',
-      accessKeyId: accessKeyId || '',
-      secretAccessKey: secretAccessKey || ''
-    });
-    res.json({ success: true, message: 'AWS SES Configuration updated cleanly.' });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/ses/test', async (req, res) => {
-  try {
-    const overrideCfg = req.body;
-    const result = await sendEmailViaSES(
-      '[TEST ALERT] PingsNest AWS SES Email Dispatcher Verification',
-      `
-        <div style="font-family: Arial, sans-serif; background-color: #0f172a; color: #f8fafc; padding: 24px; border-radius: 12px;">
-          <h2 style="color: #34d399; margin-top: 0;">ðŸŸ¢ AWS SES Email Alerting Verified</h2>
-          <p style="font-size: 14px; color: #cbd5e1;">
-            Your AWS Simple Email Service (SES) integration is active and operating cleanly!
-          </p>
-          <div style="background: rgba(255,255,255,0.05); padding: 14px; border-radius: 8px; font-family: monospace; font-size: 12px; margin: 16px 0;">
-            <strong>Test Timestamp:</strong> ${new Date().toISOString()}<br/>
-            <strong>SES Region:</strong> ${overrideCfg?.region || 'us-east-1'}<br/>
-            <strong>Sender Email:</strong> ${overrideCfg?.senderEmail || 'Default'}<br/>
-            <strong>Recipients:</strong> ${overrideCfg?.recipientEmails || 'Default'}
-          </div>
-          <p style="font-size: 12px; color: #94a3b8;">
-            PingsNest will automatically route high-priority fleet alerts, latency spikes, 5xx error anomalies, and synthetic monitor downtime alerts to these recipients.
-          </p>
-        </div>
-      `,
-      overrideCfg?.senderEmail ? overrideCfg : undefined
-    );
-    await logAlertDispatch({
-      module: 'AWS SES',
-      severity: 'INFO',
-      destination: overrideCfg?.recipientEmails || 'Email Recipients',
-      title: 'AWS SES Test Verification',
-      message: 'Test email dispatched successfully via SES',
-      status: 'DELIVERED'
-    });
-    res.json({ success: true, message: `AWS SES test email sent successfully! MessageId: ${result.messageId || 'OK'}` });
-  } catch (err: any) {
-    await logAlertDispatch({
-      module: 'AWS SES',
-      severity: 'CRITICAL',
-      destination: 'Email',
-      title: 'AWS SES Test Dispatch Failed',
-      message: err.message,
-      status: 'FAILED'
-    });
-    res.status(500).json({ error: err.message || 'Failed sending SES test email' });
-  }
-});
-
-// â”€â”€â”€ Generic Fleet Alert Rules Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/alerts/generic-rules', async (_req, res) => {
-  try {
-    const rules = await loadGenericAlertRules();
-    res.json(rules);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/alerts/generic-rules', async (req, res) => {
-  try {
-    await saveGenericAlertRules(req.body);
-    res.json({ success: true, message: 'Generic fleet alerting rules updated.' });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ Test Notification Dispatcher Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/notifications/test', async (_req, res) => {
-  try {
-    await dispatchGatewayFleetAlert({
-      severity: 'critical',
-      gatewayId: 'gw-payment-v2',
-      gatewayName: 'Payments & Billing Gateway',
-      region: 'us-east-1',
-      stage: 'prod',
-      routePath: '/v1/payments/charge',
-      backendLambdaName: 'payment-processor-fn',
-      metricName: '5xx Error Rate',
-      currentValue: '4.8%',
-      thresholdValue: '1.0%',
-      logSource: 'Lambda Log Group Fallback (/aws/lambda/payment-processor-fn)',
-      details: 'Test notification triggered from PingsNest Settings. Backend Lambda timed out connecting to database.'
-    });
-    res.json({ success: true, message: `Test alert dispatched to configured notification destinations (Slack, MS Teams, PagerDuty, AWS SES Email).` });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ Notification Templates Preview Endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/notifications/templates', async (_req, res) => {
-  const samplePayload = {
-    severity: 'critical' as const,
-    gatewayId: 'gw-payments-prod-01',
-    gatewayName: 'Payments & Checkout Gateway',
-    region: 'us-east-1',
-    stage: 'prod',
-    routePath: '/v1/payments/checkout',
-    backendLambdaName: 'payment-processor-lambda',
-    metricName: '5xx Error Rate',
-    currentValue: '5.4%',
-    thresholdValue: '1.0%',
-    logSource: '/aws/apigateway/payments-prod-access-logs',
-    details: 'P99 backend database connection pool exhausted resulting in 504 Gateway Timeouts across checkout routes.'
-  };
-
-  res.json({
-    emailHTML: buildHTMLNotificationTemplate(samplePayload),
-    slackBlockKit: buildSlackBlockKitTemplate(samplePayload),
-    msTeamsCard: buildMSTeamsAdaptiveCardTemplate(samplePayload),
-    discordEmbed: buildDiscordEmbedTemplate(samplePayload),
-    pagerDutyPayload: buildPagerDutyPayloadTemplate(samplePayload, 'pd-integration-key-sample')
-  });
-});
-
-app.post('/api/notifications/test-template', async (req, res) => {
-  const { channel = 'email', url } = req.body;
-  const samplePayload = {
-    severity: 'critical' as const,
-    gatewayId: 'gw-test-fleet-01',
-    gatewayName: 'Fleet Core API Gateway',
-    region: 'us-east-1',
-    stage: 'prod',
-    routePath: '/v2/api/health',
-    backendLambdaName: 'core-healthcheck-fn',
-    metricName: 'Test Anomaly Trigger',
-    currentValue: 'High Severity',
-    thresholdValue: 'Baseline Standard',
-    logSource: 'Manual Template Verification Test',
-    details: `Template Verification Test dispatched for channel: ${channel.toUpperCase()}`
-  };
-
-  try {
-    if (channel === 'email' || channel === 'ses' || channel === 'smtp') {
-      const sesCfg = await loadSESConfig();
-      if (sesCfg.isEnabled && sesCfg.senderEmail && sesCfg.recipientEmails) {
-        await sendEmailViaSES(`[TEST TEMPLATE] ${samplePayload.gatewayName}`, buildHTMLNotificationTemplate(samplePayload), sesCfg);
-        return res.json({ success: true, message: 'Test HTML Email template sent via AWS SES!' });
-      }
-      const smtpCfg = await loadSMTPConfig();
-      if (smtpCfg.isEnabled && smtpCfg.host && smtpCfg.fromEmail && smtpCfg.recipientEmails) {
-        await sendEmailViaSMTP(`[TEST TEMPLATE] ${samplePayload.gatewayName}`, buildHTMLNotificationTemplate(samplePayload), smtpCfg);
-        return res.json({ success: true, message: 'Test HTML Email template sent via Generic SMTP!' });
-      }
-      return res.status(400).json({ error: 'Please configure & enable AWS SES or Generic SMTP in Notification Channel Settings.' });
-    }
-
-    const whConfig = await loadWebhookChannelsConfig();
-    let targetUrl = url || '';
-    if (!targetUrl) {
-      if (channel === 'slack') targetUrl = whConfig.slackUrl;
-      else if (channel === 'teams' || channel === 'msteams') targetUrl = whConfig.teamsUrl;
-      else if (channel === 'discord') targetUrl = whConfig.discordUrl;
-      else if (channel === 'pagerduty') targetUrl = whConfig.pagerdutyUrl;
-      else if (channel === 'custom') targetUrl = whConfig.customUrl;
-    }
-
-    if (!targetUrl) {
-      return res.status(400).json({
-        error: `No Webhook URL configured for ${channel.toUpperCase()}. Please enter a ${channel.toUpperCase()} Webhook URL in Notification Channel Settings.`
-      });
-    }
-
-    let payload: any = {};
-    if (channel === 'slack') payload = buildSlackBlockKitTemplate(samplePayload);
-    else if (channel === 'teams' || channel === 'msteams') payload = buildMSTeamsAdaptiveCardTemplate(samplePayload);
-    else if (channel === 'discord') payload = buildDiscordEmbedTemplate(samplePayload);
-    else if (channel === 'pagerduty') payload = buildPagerDutyPayloadTemplate(samplePayload, targetUrl);
-    else {
-      const fullText = [
-        `ðŸš¨ *[CRITICAL ALERT] ${samplePayload.gatewayName}*`,
-        `â€¢ *Gateway ID:* \`${samplePayload.gatewayId}\``,
-        `â€¢ *Region / Stage:* \`${samplePayload.region} (${samplePayload.stage})\``,
-        `â€¢ *Breached Metric:* *${samplePayload.metricName}*`,
-        `â€¢ *Current Value:* \`${samplePayload.currentValue}\` (Limit: \`${samplePayload.thresholdValue}\`)`,
-        `â€¢ *Target Route:* \`${samplePayload.routePath}\``,
-        `â€¢ *Backend Function:* \`${samplePayload.backendLambdaName}\``,
-        `â€¢ *Details:* ${samplePayload.details}`
-      ].join('\n');
-      payload = {
-        type: 'message',
-        text: fullText,
-        message: fullText,
-        content: fullText,
-        attachments: [{ color: '#34d399', title: samplePayload.gatewayName, text: fullText }],
-        event: 'test_template',
-        payload: samplePayload,
-        timestamp: new Date().toISOString()
-      };
-    }
-
-    const postEndpoint = (channel === 'pagerduty' && !targetUrl.startsWith('http'))
-      ? 'https://events.pagerduty.com/v2/enqueue'
-      : targetUrl;
-
-    const response = await fetch(postEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    let respText = '';
-    try { respText = await response.text(); } catch { }
-    const errDetails = respText ? `: ${respText.substring(0, 180)}` : '';
-
-    await logAlertDispatch({
-      module: `Template Test (${channel.toUpperCase()})`,
-      severity: response.ok ? 'INFO' : 'WARNING',
-      destination: postEndpoint,
-      title: `${channel.toUpperCase()} Template Verification`,
-      message: response.ok ? 'Template test alert delivered successfully' : `HTTP ${response.status}${errDetails}`,
-      status: response.ok ? 'DELIVERED' : 'FAILED'
-    });
-
-    if (response.ok) {
-      return res.json({ success: true, message: `Test dispatch delivered successfully to ${channel.toUpperCase()} webhook!` });
-    } else {
-      return res.status(400).json({ error: `Webhook endpoint returned HTTP status ${response.status}${errDetails}` });
-    }
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ 3. CloudWatch Metrics â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/metrics', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { region } = creds;
-  const { apiId, apiName, protocol, stage, bypassCache } = req.body;
-  if (!region || !apiId || !apiName || !protocol || !stage)
-    return res.status(400).json({ error: 'Missing params' });
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing credentials' });
-
-  const cacheKey = `metrics:${apiId}:${stage}`;
-  if (!bypassCache) {
-    const cached = await cacheGet(cacheKey);
-    if (cached) return res.json(cached);
-  }
-
-  try {
-    const credentials = buildAwsCredentials(creds);
-    const cwClient = new CloudWatchClient({ region: creds.region, credentials });
-    // BUG-01 FIX: Align endTime to minute boundary. CloudWatch aggregates in 60s
-    // minute-aligned windows. Without this, requests arriving at e.g. :48s would
-    // produce buckets offset by 48s, causing minD > 30s for every data point.
-    const endTime = new Date();
-    endTime.setSeconds(0, 0);
-    const startTime = new Date(endTime.getTime() - 60 * 60 * 1000);
-    const isRest = protocol === 'REST';
-    const dimensions = [
-      { Name: isRest ? 'ApiName' : 'ApiId', Value: isRest ? apiName : apiId },
-      { Name: 'Stage', Value: stage }
-    ];
-    // BUG-02 FIX: HTTP APIs (v2) publish '4xx'/'5xx'; REST APIs (v1) use '4XXError'/'5XXError'.
-    // Using REST names for HTTP APIs always returned 0, hiding all HTTP API errors.
-    const err4xxName = isRest ? '4XXError' : '4xx';
-    const err5xxName = isRest ? '5XXError' : '5xx';
-    const metricQueries = [
-      { Id: 'requests', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'Count', Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-      { Id: 'latency', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'Latency', Dimensions: dimensions }, Period: 60, Stat: 'Average' } },
-      { Id: 'integration_latency', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: 'IntegrationLatency', Dimensions: dimensions }, Period: 60, Stat: 'Average' } },
-      { Id: 'errors_4xx', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: err4xxName, Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-      { Id: 'errors_5xx', MetricStat: { Metric: { Namespace: 'AWS/ApiGateway', MetricName: err5xxName, Dimensions: dimensions }, Period: 60, Stat: 'Sum' } },
-    ];
-    const cwResponse = await cwClient.send(new GetMetricDataCommand({ StartTime: startTime, EndTime: endTime, MetricDataQueries: metricQueries, ScanBy: 'TimestampAscending' }));
-
-    const timeBuckets: { time: Date; label: string; values: Record<string, number> }[] = [];
-    for (let i = 59; i >= 0; i--) {
-      const t = new Date(endTime.getTime() - i * 60 * 1000);
-      timeBuckets.push({ time: t, label: t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }), values: { requests: 0, latency: 0, integration_latency: 0, errors_4xx: 0, errors_5xx: 0 } });
-    }
-    cwResponse.MetricDataResults?.forEach(result => {
-      const id = result.Id;
-      if (!id || !result.Timestamps || !result.Values) return;
-      result.Timestamps.forEach((ts, idx) => {
-        const itemTime = new Date(ts).getTime();
-        let best = timeBuckets[0], minD = Math.abs(timeBuckets[0].time.getTime() - itemTime);
-        for (let b = 1; b < timeBuckets.length; b++) {
-     // â”€â”€â”€ Bug 2 fix: fleet summary mock metrics clearly labelled + weighted avg â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Real metrics require per-gateway CloudWatch calls; fleet summary uses cached
-// metrics when available or clearly marks data as simulated.
-          const d = Math.abs(timeBuckets[b].time.getTime() - itemTime);
-          if (d < minD) { minD = d; best = timeBuckets[b]; }
-        }
-        // 30s tolerance (half of 60s period) â€” always succeeds now that endTime is minute-aligned
-        if (minD < 30000) best.values[id] = Math.round(result.Values![idx]);
-      });
-    });
-    const dataPoints = timeBuckets.map(b => ({
-      label: b.label,
-      values: [b.values.requests || 0, b.values.latency || 0, b.values.integration_latency || 0, b.values.errors_4xx || 0, b.values.errors_5xx || 0]
-    }));
-    const result = { dataPoints };
-    await cacheSet(cacheKey, result, TTL.METRICS);
-    res.json(result);
-
-    // Broadcast metrics to any connected WS clients
-    broadcastMetrics(apiId, stage, result);
-
-    // Run alert evaluation against current metrics snapshot
-    const last = result.dataPoints?.[result.dataPoints.length - 1];
-    if (last) {
-      const totalReqs = result.dataPoints.reduce((s: number, d: any) => s + (d.values[0] || 0), 0);
-      const total4xx = result.dataPoints.reduce((s: number, d: any) => s + (d.values[3] || 0), 0);
-      const total5xx = result.dataPoints.reduce((s: number, d: any) => s + (d.values[4] || 0), 0);
-      const avgLat = result.dataPoints.reduce((s: number, d: any) => s + (d.values[1] || 0), 0) / Math.max(result.dataPoints.length, 1);
-      const errRate = totalReqs > 0 ? Math.round(((total4xx + total5xx) / totalReqs) * 100) : 0;
-      evaluateAlerts(apiId, stage, {
-        errorRate: errRate, avgLatency: Math.round(avgLat),
-        totalRequests: totalReqs, status4xx: total4xx, status5xx: total5xx,
-      }).catch(e => console.warn('[Alerts] eval error:', e.message));
-
-      // Evaluate against Pre-created & Generic Alert Rules for multi-channel dispatching
-      try {
-        const genericRules = await loadGenericAlertRules();
-        const errThresh = Number(genericRules.gatewayErrorRateThreshold || 2.0);
-        const latThresh = Number(genericRules.gatewayLatencyThresholdMs || 1500);
-
-        if (total5xx > 0 || errRate >= errThresh || avgLat >= latThresh) {
-          const isCritical = total5xx > 5 || errRate >= (errThresh * 2);
-          const metricName = total5xx > 0 ? '5xx Server Error Spike' : errRate >= errThresh ? 'High Error Rate Breach' : 'Latency Degradation Breach';
-          const currentValue = total5xx > 0 ? `${total5xx} HTTP 5xx Errors` : errRate >= errThresh ? `${errRate}% Error Rate` : `${Math.round(avgLat)}ms Latency`;
-          const thresholdValue = total5xx > 0 ? '0 5xx Errors' : errRate >= errThresh ? `${errThresh}% Limit` : `${latThresh}ms Limit`;
-
-      // Bug 9 fix: check cooldown before dispatching alert.
-      // Old behaviour fired dispatchGatewayFleetAlert on EVERY metrics poll (default 30s),
-      // causing 120+ Slack/PagerDuty messages per hour during a single incident.
-      const cooldownKey = `${apiId}:${stage}`;
-      const lastFired = gatewayAlertCooldowns.get(cooldownKey) || 0;
-      const now = Date.now();
-      if (now - lastFired >= GATEWAY_ALERT_COOLDOWN_MS) {
-        gatewayAlertCooldowns.set(cooldownKey, now);
-        await dispatchGatewayFleetAlert({
-          severity: isCritical ? 'critical' : 'warning',
-          gatewayId: apiId,
-          gatewayName: `API Gateway (${apiId})`,
-          region: region || 'us-east-1',
-          stage,
-          metricName,
-          currentValue,
-          thresholdValue,
-          details: `API Gateway ${apiId} breached configured telemetry threshold on stage '${stage}'. Current value: ${currentValue} (Limit: ${thresholdValue}).`
-        }).catch(e => console.warn('[Gateway Alert Dispatch Error]:', e));
-      } else {
-        console.log(`[Gateway Alert] Suppressed (cooldown ${Math.round((GATEWAY_ALERT_COOLDOWN_MS - (now - lastFired)) / 1000)}s remaining) for ${cooldownKey}`);
-      }
-        }
-      } catch (genErr) { }
-    }
-  } catch (err: any) {
-    console.error('Metrics error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ 4. CloudWatch Logs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/logs', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { region } = creds;
-  const { apiId, stage, customLogGroup, startTime: customStart, endTime: customEnd, liveWindow, bypassCache } = req.body;
-  if (!region || !apiId || !stage) return res.status(400).json({ error: 'Missing params' });
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing credentials' });
-
-  const liveWindowMinutes = Number(liveWindow) || 30;
-  const isHistory = !!customStart;
-
-  // Key for Redis cache (shortened for multi-lambda lists)
-  const cacheKey = `logs:${apiId}:${stage}:${customStart || 'live'}:${customEnd || 'live'}:${customLogGroup ? customLogGroup.substring(0, 60) : 'default'}`;
-
-  // Check Redis cache for live mode queries (only if not bypassing cache)
-  if (!bypassCache && !isHistory) {
-    const cached = await cacheGet(cacheKey);
-    if (cached && Array.isArray(cached.logs) && cached.logs.length > 0) {
-      return res.json({ ...cached, fromCache: true });
-    }
-  }
-
-  let endTime: number;
-  let startTime: number;
-
-  if (isHistory) {
-    endTime = customEnd ? Number(customEnd) : Date.now();
-    startTime = Number(customStart);
-  } else {
-    endTime = Date.now();
-    // Search the full live window (e.g. 30m or 60m) so delayed CloudWatch events are never missed
-    startTime = endTime - liveWindowMinutes * 60_000;
-  }
-
-  const credentials = buildAwsCredentials(creds);
-  const logsClient = new CloudWatchLogsClient({ region: creds.region, credentials });
-  let eventsList: any[] = [];
-  let isAccessDenied = false;
-  let logsErrorMessage: string | null = null;
-
-  async function fetchGroupEvents(logGroupName: string): Promise<{ events: any[]; truncated: boolean }> {
-    const all: any[] = [];
-    let nextToken: string | undefined;
-    let pageCount = 0;
-    let truncated = false;
-    do {
-      const cmd = new FilterLogEventsCommand({ logGroupName, startTime, endTime, limit: 500, ...(nextToken ? { nextToken } : {}) });
-      const r = await logsClient.send(cmd);
-      all.push(...(r.events || []).map((ev: any) => ({ ...ev, logGroupName })));
-      nextToken = r.nextToken;
-      pageCount++;
-      // Bug 8 fix: hard cap at 40 pages is kept for cost/time safety but now sets a
-      // truncated flag so callers know the result is incomplete, not "no more data".
-      if (pageCount >= 40 && nextToken) { truncated = true; break; }
-    } while (nextToken);
-    console.log(`[Logs] Fetched ${all.length} events from ${logGroupName} (${pageCount} page(s)${truncated ? ', TRUNCATED' : ''})`);
-    return { events: all, truncated };
-  }
-
-  // Direct stream reader: Reads raw log streams using DescribeLogStreams & GetLogEvents
-  async function fetchStreamEvents(logGroupName: string): Promise<any[]> {
-    const all: any[] = [];
-    try {
-      const streamsCmd = new DescribeLogStreamsCommand({
-        logGroupName,
-        orderBy: 'LastEventTime',
-        descending: true,
-        limit: 5 // top 5 most recent active log streams
-      });
-      const sRes = await logsClient.send(streamsCmd);
-      const streams = sRes.logStreams || [];
-
-      for (const st of streams) {
-        if (!st.logStreamName) continue;
-        const evCmd = new GetLogEventsCommand({
-          logGroupName,
-          logStreamName: st.logStreamName,
-          startFromHead: false,
-          limit: 500
-        });
-        const evRes = await logsClient.send(evCmd);
-        all.push(...(evRes.events || []).map((ev: any) => ({ ...ev, logGroupName, logStreamName: st.logStreamName })));
-      }
-      console.log(`[Logs Stream] Fetched ${all.length} raw events directly from streams in ${logGroupName}`);
-    } catch (err: any) {
-      console.warn(`[Logs Stream] Stream read error for ${logGroupName}:`, err.message || err);
-    }
-    return all;
-  }
-
-  // Batch CloudWatch log group requests (chunking in batches of 5 to avoid AWS rate limits)
-  async function fetchGroupsInBatches(groups: string[], batchSize = 5): Promise<{ allEvents: any[]; truncated: boolean }> {
-    const allEvents: any[] = [];
-    let anyTruncated = false;
-    for (let i = 0; i < groups.length; i += batchSize) {
-      const batch = groups.slice(i, i + batchSize);
-      const results = await Promise.all(batch.map(g => fetchGroupEvents(g).catch(err => {
-        console.warn(`[Logs] Warning fetching group ${g}:`, err.message || err);
-        return { events: [], truncated: false };
-      })));
-      for (const r of results) { allEvents.push(...r.events); if (r.truncated) anyTruncated = true; }
-      if (i + batchSize < groups.length) {
-        await new Promise(r => setTimeout(r, 150));
-      }
-    }
-
-    // Fallback: If FilterLogEvents returned 0 events, read raw log streams directly
-    if (allEvents.length === 0 && groups.length > 0) {
-      console.log('[Logs Stream] FilterLogEvents returned 0, attempting direct stream reader fallback...');
-      const streamResults = await Promise.all(groups.slice(0, 10).map(g => fetchStreamEvents(g)));
-      allEvents.push(...streamResults.flat());
-    }
-
-    return { allEvents, truncated: anyTruncated };
-  }
-
-  if (customLogGroup === '__lambdas__' || customLogGroup?.startsWith('__lambdas_list__:') || customLogGroup?.startsWith('__lambdas_list__ReferencePrefix:')) {
-    try {
-      let targetLogGroups: string[] = [];
-      if (customLogGroup.startsWith('__lambdas_list__:') || customLogGroup.startsWith('__lambdas_list__ReferencePrefix:')) {
-        const listStr = customLogGroup.replace(/^__lambdas_list__(ReferencePrefix)?:/, '');
-        targetLogGroups = listStr.split(',').filter(Boolean);
-      } else {
-        let stageAccessLogGroup: string | null = null;
-        try {
-          const c = new APIGatewayClient({ region, credentials });
-          const s = await c.send(new GetStageCommand({ restApiId: apiId, stageName: stage }));
-          const arn = s.accessLogSettings?.destinationArn;
-          if (arn) { const p = arn.split(':log-group:'); if (p.length === 2) stageAccessLogGroup = p[1]; }
-        } catch { }
-        if (!stageAccessLogGroup) {
-          try {
-            const c = new ApiGatewayV2Client({ region, credentials });
-            const s = await c.send(new GetStageV2Command({ ApiId: apiId, StageName: stage }));
-            const arn = s.AccessLogSettings?.DestinationArn;
-            if (arn) { const p = arn.split(':log-group:'); if (p.length === 2) stageAccessLogGroup = p[1]; }
-          } catch { }
-        }
-        if (stageAccessLogGroup) targetLogGroups.push(stageAccessLogGroup);
-        const functions = new Set<string>();
-        try {
-          const c = new ApiGatewayV2Client({ region, credentials });
-          const r = await c.send(new GetIntegrationsCommand({ ApiId: apiId }));
-          r.Items?.forEach(i => { const m = i.IntegrationUri?.match(/:function:([^/:]+)/); if (m) functions.add(m[1]); });
-        } catch { }
-        try {
-          const c = new APIGatewayClient({ region, credentials });
-          const r = await c.send(new GetResourcesCommand({ restApiId: apiId, limit: 100 }));
-          for (const item of r.items || []) {
-            for (const method of Object.keys(item.resourceMethods || {})) {
-              try {
-                const int = await c.send(new GetIntegrationCommand({ restApiId: apiId, resourceId: item.id!, httpMethod: method }));
-                const m = int.uri?.match(/:function:([^/:]+)/); if (m) functions.add(m[1]);
-              } catch { }
-            }
-          }
-        } catch { }
-        try {
-          const c = new APIGatewayClient({ region, credentials });
-          const ex = await c.send(new GetExportCommand({ restApiId: apiId, stageName: stage, exportType: 'swagger', accepts: 'application/json' }));
-          if (ex.body) {
-            const spec = JSON.parse(new TextDecoder().decode(ex.body));
-            for (const p of Object.values(spec?.paths || {}) as any[])
-              for (const m of Object.values(p) as any[]) {
-                const int = m['x-amazon-apigateway-integration'];
-                const match = int?.uri?.match(/:function:([^/:]+)/); if (match) functions.add(match[1]);
-              }
-          }
-        } catch { }
-        functions.forEach(name => targetLogGroups.push(`/aws/lambda/${name}`));
-      }
-      if (targetLogGroups.length > 0) {
-        console.log(`[Logs] Querying ${targetLogGroups.length} log groups in batches...`);
-        const batchResult = await fetchGroupsInBatches(targetLogGroups, 5);
-        eventsList = batchResult.allEvents;
-        (eventsList as any)._truncated = batchResult.truncated;
-      } else {
-        const fg = `API-Gateway-Execution-Logs_${apiId}/${stage}`;
-        try {
-          const fg_result = await fetchGroupEvents(fg);
-          eventsList = fg_result.events;
-          (eventsList as any)._truncated = fg_result.truncated;
-        } catch { }
-      }
-    } catch (err: any) { logsErrorMessage = err.message; }
-  } else {
-    const logGroupName = customLogGroup || `API-Gateway-Execution-Logs_${apiId}/${stage}`;
-    try {
-      const ev_result = await fetchGroupEvents(logGroupName);
-      eventsList = ev_result.events;
-      (eventsList as any)._truncated = ev_result.truncated;
-      if (eventsList.length === 0) {
-        console.log(`[Logs Stream] FilterLogEvents returned 0 for ${logGroupName}, reading raw stream directly...`);
-        eventsList = await fetchStreamEvents(logGroupName);
-      }
-    } catch (err: any) {
-      logsErrorMessage = err.message;
-      if (err.name === 'AccessDeniedException' || err.message?.includes('not authorized')) isAccessDenied = true;
-    }
-  }
-
-  function extractStatusCodeFromLogMessage(cleanMsg: string, isLambda: boolean): number | null {
-    // Ignore AWS Lambda system metadata lines (e.g. Duration: 402.91 ms, Billed Duration, Memory Size, XRAY)
-    if (cleanMsg.startsWith('REPORT RequestId:') || cleanMsg.startsWith('START RequestId:') || cleanMsg.startsWith('END RequestId:') || cleanMsg.startsWith('XRAY TraceId:')) {
-      return null;
-    }
-
-    // 1. Explicit API Gateway log statements
-    if (cleanMsg.includes('Method response status:')) {
-      const sc = parseInt(cleanMsg.split('Method response status:')[1].trim());
-      if (!isNaN(sc) && sc >= 100 && sc < 600) return sc;
-    }
-    if (cleanMsg.includes('Method completed with status:')) {
-      const sc = parseInt(cleanMsg.split('Method completed with status:')[1].trim());
-      if (!isNaN(sc) && sc >= 100 && sc < 600) return sc;
-    }
-    if (cleanMsg.includes('Endpoint response status:')) {
-      const sc = parseInt(cleanMsg.split('Endpoint response status:')[1].trim());
-      if (!isNaN(sc) && sc >= 100 && sc < 600) return sc;
-    }
-
-    // 2. Structured JSON payload
-    if (cleanMsg.includes('{') && cleanMsg.includes('}')) {
-      try {
-        const p = JSON.parse(cleanMsg);
-        const sc = parseInt(p.statusCode || p.status || p.httpStatus || p.responseStatus || p.status_code);
-        if (!isNaN(sc) && sc >= 100 && sc < 600) return sc;
-      } catch { }
-    }
-
-    // 3. Anchored Contextual Regex Patterns (Never match unanchored numbers like 402.91 ms duration)
-    const patterns = [
-      /"statusCode"\s*:\s*(\d{3})\b/,
-      /"status"\s*:\s*(\d{3})\b/,
-      /"httpStatus"\s*:\s*(\d{3})\b/,
-      /status_code\s*[:=]\s*"?(\d{3})"?\b/i,
-      /statusCode\s*[:=]\s*"?(\d{3})"?\b/i,
-      /\bstatus\s*[:=]\s*"?(\d{3})"?\b/i,
-      /HTTP\/1\.[01]\s+(\d{3})\b/i,
-      /HTTP\/2\s+(\d{3})\b/i,
-      /\bMethod completed with status:\s*(\d{3})\b/i,
-      /\bMethod response status:\s*(\d{3})\b/i,
-      /\bEndpoint response status:\s*(\d{3})\b/i
-    ];
-
-    for (const pat of patterns) {
-      const m = cleanMsg.match(pat);
-      if (m) {
-        const sc = parseInt(m[1]);
-        if (!isNaN(sc) && sc >= 100 && sc < 600) return sc;
-      }
-    }
-
-    // 4. Lambda System Failures
-    if (cleanMsg.includes('Task timed out')) return 504;
-    if (cleanMsg.includes('Memory size limit exceeded') || cleanMsg.includes('Process exited before completing')) return 502;
-    if (cleanMsg.includes('Execution failed due to') || cleanMsg.includes('UnhandledPromiseRejection') || cleanMsg.includes('Runtime.ExitError')) return 500;
-
-    return null;
-  }
-
-  eventsList.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-
-  const parsedLogs: any[] = [];
-  const requestGroups: Record<string, any> = {};
-  const streamLastRequestId: Record<string, string> = {};
-
-  eventsList.forEach(event => {
-    const logGroupName: string = event.logGroupName || customLogGroup || '';
-    const logStreamName: string = event.logStreamName || 'default-stream';
-    const message: string = event.message || '';
-    const dateObj = new Date(event.timestamp || Date.now());
-    const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-    if (message.trim().startsWith('{') && message.trim().endsWith('}')) {
-      try {
-        const p = JSON.parse(message);
-        if (p.requestId) {
-          const scRaw = p.status ?? p.statusCode ?? p.httpStatus ?? p.responseStatus ?? p.status_code;
-          const parsedSc = parseInt(scRaw);
-          const finalStatusCode = (!isNaN(parsedSc) && parsedSc >= 100 && parsedSc < 600) ? parsedSc : 200;
-
-          parsedLogs.push({ id: p.requestId, timestamp: timeStr, fullTime: dateObj.toISOString(), method: p.httpMethod || 'GET', route: p.routeKey || p.resourcePath || p.path || p.route || '/', statusCode: finalStatusCode, latency: parseInt(p.latency) || 5, integrationLatency: p.integrationLatency ? parseInt(p.integrationLatency) : 0, cacheHit: p.xCache === 'HIT', clientIp: p.ip || '127.0.0.1', requestId: p.requestId, userAgent: p.userAgent || 'AWS-Monitor', rawLogs: [message] });
-          streamLastRequestId[logStreamName] = p.requestId;
-          return;
-        }
-      } catch { }
-    }
-
-    const reqIdMatch = message.match(/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
-    let reqId = reqIdMatch ? reqIdMatch[1] : null;
-    if (reqId) { streamLastRequestId[logStreamName] = reqId; } else { reqId = streamLastRequestId[logStreamName] || null; }
-    if (!reqId) return;
-
-    const isLambda = logGroupName.includes('/aws/lambda/');
-    if (!requestGroups[reqId]) {
-      let route = '/'; let method = 'GET';
-      if (isLambda) { const l = cleanLambdaRoute(logGroupName.replace('/aws/lambda/', '')); route = l.route; method = l.method; }
-      requestGroups[reqId] = { id: reqId, timestamp: timeStr, fullTime: dateObj.toISOString(), requestId: reqId, clientIp: '', userAgent: isLambda ? 'AWS-Lambda' : 'AWS-Gateway-SDK', route, method, statusCode: 200, latency: isLambda ? 0 : 15, integrationLatency: isLambda ? 0 : 10, rawLogs: [] };
-    }
-
-    // Keep the full original CloudWatch message so nothing is lost in storage.
-    // cleanMsg is still used for field-extraction regex below.
-    const cleanMsg = isLambda
-      ? message.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s+[a-f0-9-]+\s+/, '').trim()
-      : message.replace(/^\([^)]+\)\s+/, '').trim();
-
-    // Store the original full line; if it was shortened, also append a note
-    requestGroups[reqId].rawLogs.push(message.trimEnd());
-
-    // Priority-based status code extraction (5XX > 4XX > 3XX > 2XX)
-    const sc = extractStatusCodeFromLogMessage(cleanMsg, isLambda);
-    if (sc) {
-      const curSc = requestGroups[reqId].statusCode || 200;
-      if (sc >= 500) {
-        requestGroups[reqId].statusCode = sc;
-      } else if (sc >= 400 && curSc < 500) {
-        requestGroups[reqId].statusCode = sc;
-      } else if (curSc === 200) {
-        requestGroups[reqId].statusCode = sc;
-      }
-    }
-
-    if (isLambda) {
-      if (!requestGroups[reqId].route && cleanMsg.trim().startsWith('{')) {
-        try {
-          const p = JSON.parse(cleanMsg);
-          if (p.httpMethod && (p.path || p.resource)) { requestGroups[reqId].method = p.httpMethod; requestGroups[reqId].route = p.path || p.resource; }
-          if (!requestGroups[reqId].route && p.requestContext) { const ctx = p.requestContext; const m = ctx.http?.method || ctx.httpMethod; const r = ctx.http?.path || ctx.resourcePath || p.rawPath; if (m && r) { requestGroups[reqId].method = m; requestGroups[reqId].route = r; } }
-          if (!requestGroups[reqId].clientIp) { const ip = p.requestContext?.identity?.sourceIp || p.requestContext?.http?.sourceIp || p.headers?.['X-Forwarded-For'] || p.headers?.['x-forwarded-for']; if (ip) requestGroups[reqId].clientIp = ip.split(',')[0].trim(); }
-        } catch { }
-      }
-      if (!requestGroups[reqId].route) { const m = cleanMsg.match(/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s,]*)/); if (m) { requestGroups[reqId].method = m[1]; requestGroups[reqId].route = m[2]; } }
-      if (!requestGroups[reqId].route) { const m = cleanMsg.match(/HTTP Method:\s*(\w+)[,\s]+Resource Path:\s*([^\s,]+)/); if (m) { requestGroups[reqId].method = m[1]; requestGroups[reqId].route = m[2]; } }
-      if (cleanMsg.includes('REPORT RequestId:')) { const d = cleanMsg.match(/Duration:\s+([\d.]+)\s+ms/); if (d) { const ms = Math.round(parseFloat(d[1])); requestGroups[reqId].latency = ms; requestGroups[reqId].integrationLatency = ms; } }
-      if (cleanMsg.includes('ERROR') || cleanMsg.includes('Exception') || cleanMsg.includes('Runtime.ExitError')) {
-        if (requestGroups[reqId].statusCode < 400) requestGroups[reqId].statusCode = 500;
-      }
-    } else {
-      const hm = cleanMsg.match(/HTTP Method:\s*(\w+)[,\s]+Resource Path:\s*([^\s,\n]+)/i);
-      if (hm) { requestGroups[reqId].method = hm[1].toUpperCase(); const rp = hm[2].trim(); if (rp && rp !== '{}' && rp !== 'null') requestGroups[reqId].route = rp; }
-      if (cleanMsg.includes('Method request method:')) { const v = cleanMsg.split('Method request method:')[1].trim().split(/\s/)[0]; if (v) requestGroups[reqId].method = v.toUpperCase(); }
-      if (cleanMsg.includes('Method request path:')) { const v = cleanMsg.split('Method request path:')[1].trim().split(/[\s,]/)[0]; if (v && v !== '{}' && v !== 'null') requestGroups[reqId].route = v; }
-      if (!requestGroups[reqId].route) { const m = cleanMsg.match(/Resource path:\s*([^\s,\n]+)/i); if (m && m[1] !== '{}') requestGroups[reqId].route = m[1].trim(); }
-      if (!requestGroups[reqId].method) { const m = cleanMsg.match(/HTTP method:\s*(\w+)/i); if (m) requestGroups[reqId].method = m[1].toUpperCase(); }
-      if (cleanMsg.includes('latency:')) { const m = cleanMsg.match(/latency:\s*(\d+)\s*ms/i); if (m) requestGroups[reqId].integrationLatency = parseInt(m[1]); }
-      if (cleanMsg.includes('Execution failed due to') || cleanMsg.includes('5XX')) { if (!requestGroups[reqId].statusCode || requestGroups[reqId].statusCode < 400) requestGroups[reqId].statusCode = 500; }
-    }
-  });
-
-  Object.values(requestGroups).forEach((g: any) => {
-    parsedLogs.push({ id: g.id, timestamp: g.timestamp, fullTime: g.fullTime, method: g.method || 'POST', route: g.route || '/', statusCode: g.statusCode || 200, latency: g.latency || 15, integrationLatency: g.integrationLatency || 10, cacheHit: g.rawLogs.some((l: string) => l.includes('Cache hit')), clientIp: g.clientIp || 'Unknown', requestId: g.requestId, userAgent: g.userAgent, rawLogs: g.rawLogs });
-  });
-
-  if (parsedLogs.length === 0 && eventsList.length > 0) {
-    eventsList.forEach(ev => {
-      const msg: string = ev.message || '';
-      const d = new Date(ev.timestamp || Date.now());
-      let rte = '/log-event', mth = 'LOG';
-      const m = msg.match(/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s,]*)/);
-      if (m) { mth = m[1]; rte = m[2]; }
-      const fallbackSc = extractStatusCodeFromLogMessage(msg, false) || (msg.includes('ERROR') || msg.includes('Exception') ? 500 : 200);
-      parsedLogs.push({ id: ev.eventId || Math.random().toString(), timestamp: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }), fullTime: d.toISOString(), method: mth, route: rte, statusCode: fallbackSc, latency: 0, integrationLatency: 0, cacheHit: false, clientIp: 'Unknown', requestId: ev.eventId || 'raw', userAgent: 'CloudWatch', rawLogs: [msg] });
-    });
-  }
-
-  // Upsert parsed logs into TimescaleDB (batched concurrent chunks of 50 for high performance)
-  if (parsedLogs.length > 0) {
-    try {
-      const chunkSize = 50;
-      for (let i = 0; i < parsedLogs.length; i += chunkSize) {
-        const chunk = parsedLogs.slice(i, i + chunkSize);
-        await Promise.all(
-          chunk.map(log =>
-            query(
-              `INSERT INTO gateway_logs ("apiId", stage, id, timestamp, "fullTime", method, route, "statusCode", latency, "integrationLatency", "cacheHit", "clientIp", "userAgent", "rawLogs", "customLogGroup")
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-               ON CONFLICT ("apiId", stage, id, "fullTime") DO UPDATE SET
-                 method=EXCLUDED.method, route=EXCLUDED.route,
-                 "statusCode"=EXCLUDED."statusCode", latency=EXCLUDED.latency,
-                 "integrationLatency"=EXCLUDED."integrationLatency", "cacheHit"=EXCLUDED."cacheHit",
-                 "clientIp"=EXCLUDED."clientIp", "userAgent"=EXCLUDED."userAgent",
-                 "rawLogs"=EXCLUDED."rawLogs"`,
-              [apiId, stage, log.id, log.timestamp, log.fullTime, log.method, log.route,
-                log.statusCode, log.latency, log.integrationLatency, log.cacheHit,
-                log.clientIp, log.userAgent, JSON.stringify(log.rawLogs || []), customLogGroup || 'default']
-            ).catch(err => console.warn('[Logs DB] Row insert skipped:', err.message))
-          )
-        );
-      }
-      console.log(`[Logs DB] Saved ${parsedLogs.length} logs for ${apiId}/${stage}`);
-
-      // Broadcast logs to connected WebSocket clients immediately
-      broadcastLogs(apiId, stage, parsedLogs);
-
-      // Publish ingestion event to Kafka (non-blocking) â€” include parsed logs for WS push
-      getProducer().then(producer => {
-        if (producer) {
-          producer.send({
-            topic: TOPICS.LOG_INGESTED,
-            messages: [{ value: JSON.stringify({ apiId, stage, count: parsedLogs.length, ts: Date.now(), logs: parsedLogs }) }],
-          }).catch(err => console.warn('[Kafka] log.ingested publish error:', err.message));
-        }
-      });
-    } catch (dbErr: any) { console.error('[Logs DB] Error saving logs:', dbErr.message); }
-  }
-
-  // Retrieve final window from DB
-  let finalLogs: any[] = [];
-  let isStoredFallback = false;
-  try {
-    let rows: any[];
-    if (isHistory) {
-      const r = await query(
-        `SELECT * FROM gateway_logs WHERE "apiId"=$1 AND stage=$2 AND "fullTime">=$3 AND "fullTime"<=$4 ORDER BY "fullTime" DESC`,
-        [apiId, stage, new Date(startTime).toISOString(), new Date(endTime).toISOString()]
-      );
-      rows = r.rows;
-
-      // â”€â”€ Stored-history fallback for history queries â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-      // If the specific historical timeframe has no records, fallback to most recent stored logs
-      if (rows.length === 0) {
-        const fb = await query(
-          `SELECT * FROM gateway_logs WHERE "apiId"=$1 AND stage=$2 ORDER BY "fullTime" DESC LIMIT 500`,
-          [apiId, stage]
-        );
-        rows = fb.rows;
-        if (rows.length > 0) isStoredFallback = true;
-      }
-    } else {
-      const windowStart = new Date(Date.now() - liveWindowMinutes * 60_000).toISOString();
-      const r = await query(
-        `SELECT * FROM gateway_logs WHERE "apiId"=$1 AND stage=$2 AND "fullTime">=$3 ORDER BY "fullTime" DESC`,
-        [apiId, stage, windowStart]
-      );
-      rows = r.rows;
-
-      // â”€â”€ Stored-history fallback for live queries â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-      if (rows.length === 0) {
-        const fb = await query(
-          `SELECT * FROM gateway_logs WHERE "apiId"=$1 AND stage=$2 ORDER BY "fullTime" DESC LIMIT 500`,
-          [apiId, stage]
-        );
-        rows = fb.rows;
-        if (rows.length > 0) isStoredFallback = true;
-      }
-    }
-    finalLogs = rows.map(r => ({
-      id: r.id, timestamp: r.timestamp, fullTime: r.fullTime instanceof Date ? r.fullTime.toISOString() : r.fullTime,
-      method: r.method, route: r.route, statusCode: r.statusCode, latency: r.latency,
-      integrationLatency: r.integrationLatency, cacheHit: r.cacheHit,
-      clientIp: r.clientIp, requestId: r.id, userAgent: r.userAgent,
-      rawLogs: Array.isArray(r.rawLogs) ? r.rawLogs : JSON.parse(r.rawLogs || '[]')
-    }));
-
-    if (finalLogs.length === 0 && parsedLogs.length > 0) {
-      console.log(`[Logs DB] DB returned 0 rows, preserving ${parsedLogs.length} CloudWatch log events`);
-      finalLogs = parsedLogs;
-      finalLogs.sort((a, b) => new Date(b.fullTime).getTime() - new Date(a.fullTime).getTime());
-    }
-  } catch (dbQueryErr: any) {
-    console.error('[Logs DB] Error querying logs:', dbQueryErr.message);
-    finalLogs = parsedLogs;
-    finalLogs.sort((a, b) => new Date(b.fullTime).getTime() - new Date(a.fullTime).getTime());
-  }
-
-  const responseData = {
-    logs: finalLogs,
-    error: logsErrorMessage,
-    isAccessDenied,
-    isStoredFallback,
-    // Bug 8 fix: surface truncation so UI can show "results may be incomplete" notice
-    truncated: (eventsList as any)._truncated === true
-  };
-
-  // Only cache non-empty log sets in live mode
-  if (!isHistory && finalLogs.length > 0) {
-    await cacheSet(cacheKey, responseData, TTL.LOGS_LIVE);
-  }
-
-  res.json({ ...responseData, fromCache: false });
-});
-
-// â”€â”€â”€ 4A. Clear logs (Kafka-backed with SQL fallback) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/logs/clear', async (req, res) => {
-  const { apiId, stage } = req.body;
-  if (!apiId || !stage) return res.status(400).json({ error: 'Missing params (apiId, stage)' });
-  try {
-    const producer = await getProducer();
-    if (producer) {
-      // Enqueue onto Kafka â€” consumer executes the DELETE durably
-      await producer.send({
-        topic: TOPICS.LOG_CLEAR,
-        messages: [{ key: `${apiId}:${stage}`, value: JSON.stringify({ apiId, stage }) }],
-      });
-      return res.json({ success: true, queued: true, via: 'kafka' });
-    }
-    // â”€â”€ Fallback: direct SQL delete when Kafka is not available â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    const result = await query(
-      `DELETE FROM gateway_logs WHERE "apiId"=$1 AND stage=$2`,
-      [apiId, stage]
-    );
-    res.json({ success: true, changes: result.rowCount, via: 'direct' });
-  } catch (err: any) {
-    console.error('[Logs] Error clearing logs:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ 4B-i. Trigger log rotation (Kafka-backed with SQL fallback) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Body: { interval?: string, apiId?: string, stage?: string }
-// interval examples: '7 days', '30 days', '90 days'  (PostgreSQL interval syntax)
-app.post('/api/aws/logs/rotate', async (req, res) => {
-  const { interval = '30 days', apiId, stage } = req.body;
-  try {
-    const producer = await getProducer();
-    if (producer) {
-      await producer.send({
-        topic: TOPICS.LOG_ROTATION,
-        messages: [{ value: JSON.stringify({ interval, apiId, stage }) }],
-      });
-      return res.json({ success: true, queued: true, interval, via: 'kafka' });
-    }
-    // â”€â”€ Fallback: direct SQL delete â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    let result;
-    if (apiId && stage) {
-      result = await query(
-        `DELETE FROM gateway_logs WHERE "apiId"=$1 AND stage=$2 AND "fullTime" < NOW() - $3::interval`,
-        [apiId, stage, interval]
-      );
-    } else {
-      result = await query(
-        `DELETE FROM gateway_logs WHERE "fullTime" < NOW() - $1::interval`,
-        [interval]
-      );
-    }
-    res.json({ success: true, changes: result.rowCount, interval, via: 'direct' });
-  } catch (err: any) {
-    console.error('[Logs] Rotation error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ 4B-ii. Get / upsert rotation config for an API/stage â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/aws/logs/rotation-config', async (req, res) => {
-  const { apiId, stage } = req.query as { apiId?: string; stage?: string };
-  try {
-    const { rows } = await query(
-      `SELECT * FROM log_rotation_config WHERE "apiId"=$1 AND stage=$2`,
-      [apiId || '', stage || '*']
-    );
-    res.json({ config: rows[0] || { apiId, stage, interval: process.env.LOG_ROTATION_INTERVAL || '30 days' } });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/aws/logs/rotation-config', async (req, res) => {
-  const { apiId, stage = '*', interval } = req.body;
-  if (!apiId || !interval) return res.status(400).json({ error: 'Missing params (apiId, interval)' });
-  try {
-    await query(
-      `INSERT INTO log_rotation_config ("apiId", stage, interval, "updatedAt")
-       VALUES ($1,$2,$3,NOW())
-       ON CONFLICT ("apiId", stage) DO UPDATE SET interval=EXCLUDED.interval, "updatedAt"=NOW()`,
-      [apiId, stage, interval]
-    );
-    res.json({ success: true, apiId, stage, interval });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// â”€â”€â”€ 4B. Execute Test Request â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/test-request', async (req, res) => {
-  const { region, apiId, stage, method, path, headers, body } = req.body;
-  if (!region || !apiId || !stage || !method) return res.status(400).json({ error: 'Missing required parameters (region, apiId, stage, method)' });
-
-  // BUG-08 FIX: HTTP APIs (v2) use '$default' as their default stage identifier,
-  // but '$default' is NOT a URL segment — it maps to the root path '/'.
-  // Appending '/$default' to the invoke URL results in a 404 from AWS.
-  const stageSegment = stage === '$default' ? '' : `/${stage}`;
-  const invokeBaseUrl = `https://${apiId}.execute-api.${region}.amazonaws.com${stageSegment}`;
-  const cleanPath = (path || '/').startsWith('/') ? (path || '/') : '/' + path;
-  const requestUrl = `${invokeBaseUrl}${cleanPath}`;
-  const requestHeaders = new Headers(headers || {});
-  if (!requestHeaders.has('User-Agent')) requestHeaders.set('User-Agent', 'API-Gateway-Monitor-Tester/1.0');
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
-  const startTime = Date.now();
-  try {
-    const response = await fetch(requestUrl, { method: method.toUpperCase(), headers: requestHeaders, body: method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD' && body ? body : undefined, signal: controller.signal });
-    clearTimeout(timeoutId);
-    const latency = Date.now() - startTime;
-    const responseText = await response.text();
-    res.json({ success: true, url: requestUrl, status: response.status, statusText: response.statusText, latency, headers: Object.fromEntries(response.headers.entries()), body: responseText });
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    res.json({ success: false, url: requestUrl, error: err.message || 'Connection Error', latency: Date.now() - startTime });
-  }
-});
-
-// â”€â”€â”€ 5. List Log Groups â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/log-groups', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  if (!creds.region || !hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing params' });
-  const cacheKey = `loggroups:${creds.region}:${creds.accessKeyId || 'imds'}`;
-  const cached = await cacheGet(cacheKey);
-  if (cached) return res.json(cached);
-  try {
-    const logsClient = new CloudWatchLogsClient({ region: creds.region, credentials: buildAwsCredentials(creds) });
-    const response = await logsClient.send(new DescribeLogGroupsCommand({ limit: 50 }));
-    const logGroups = (response.logGroups || []).map((g: any) => g.logGroupName).filter(Boolean);
-    const result = { logGroups };
-    await cacheSet(cacheKey, result, TTL.LOG_GROUPS);
-    res.json(result);
-  } catch (err: any) { res.json({ logGroups: [], error: err.message }); }
-});
-
-// â”€â”€â”€ 6. Integrated Lambdas â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/api/aws/integrated-lambdas', async (req, res) => {
-  const creds = await getAwsCredentialsFromReq(req);
-  const { apiId, stage } = req.body;
-  if (!creds.region || !apiId || !stage) return res.status(400).json({ error: 'Missing params' });
-  if (!hasAwsCreds(creds)) return res.status(400).json({ error: 'Missing credentials' });
-  const cacheKey = `lambdas:${apiId}:${stage}`;
-  const cached = await cacheGet(cacheKey);
-  if (cached) return res.json(cached);
-  const credentials = buildAwsCredentials(creds);
-  const functions = new Set<string>();
-  try { const c = new ApiGatewayV2Client({ region: creds.region, credentials }); const r = await c.send(new GetIntegrationsCommand({ ApiId: apiId })); r.Items?.forEach(i => { const m = i.IntegrationUri?.match(/:function:([^/:]+)/); if (m) functions.add(m[1]); }); } catch { }
-  try { const c = new APIGatewayClient({ region: creds.region, credentials }); const r = await c.send(new GetResourcesCommand({ restApiId: apiId, limit: 100 })); for (const item of r.items || []) { for (const method of Object.keys(item.resourceMethods || {})) { try { const int = await c.send(new GetIntegrationCommand({ restApiId: apiId, resourceId: item.id!, httpMethod: method })); const m = int.uri?.match(/:function:([^/:]+)/); if (m) functions.add(m[1]); } catch { } } } } catch { }
-  try { const c = new APIGatewayClient({ region: creds.region, credentials }); const ex = await c.send(new GetExportCommand({ restApiId: apiId, stageName: stage, exportType: 'swagger', accepts: 'application/json' })); if (ex.body) { const spec = JSON.parse(new TextDecoder().decode(ex.body)); for (const p of Object.values(spec?.paths || {}) as any[]) for (const m of Object.values(p) as any[]) { const int = m['x-amazon-apigateway-integration']; const match = int?.uri?.match(/:function:([^/:]+)/); if (match) functions.add(match[1]); } } } catch { }
-  const lambdas = Array.from(functions).map(n => `/aws/lambda/${n}`);
-  const result = { lambdas };
-  await cacheSet(cacheKey, result, TTL.LAMBDAS);
-  res.json(result);
-});
-
-// â”€â”€â”€ 7. URL Uptime Monitor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const TARGETS_PATH = fs.existsSync('/app/credentials')
   ? '/app/credentials/url_targets.json'
   : path.join(process.cwd(), 'url_targets.json');
@@ -3404,29 +544,33 @@ function getCertificateDetails(urlStr: string): Promise<{ expiry: Date | null; i
     try {
       const parsed = new URL(urlStr);
       if (parsed.protocol !== 'https:') return resolve({ expiry: null, issuer: null });
-      const cacheKey = `${parsed.hostname}:${parsed.port || 443}`;
-      const cached = _certCache.get(cacheKey);
-      if (cached && (Date.now() - cached.fetchedAt) < CERT_CACHE_TTL_MS) {
-        return resolve({ expiry: cached.expiry, issuer: cached.issuer });
-      }
-      const req = https.request({ hostname: parsed.hostname, port: Number(parsed.port) || 443, method: 'GET', rejectUnauthorized: false, agent: false, timeout: 5000 }, (res) => {
-        const socket = res.socket as TLSSocket;
-        if (socket && typeof socket.getPeerCertificate === 'function') {
-          const cert = socket.getPeerCertificate();
-          if (cert) {
-            const expiry = cert.valid_to ? new Date(cert.valid_to) : null;
-            const rawIssuer = cert.issuer ? (cert.issuer.O || cert.issuer.CN || 'Verified SSL Authority') : null;
-            const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer ? String(rawIssuer) : null);
-            _certCache.set(cacheKey, { expiry, issuer, fetchedAt: Date.now() });
-            resolve({ expiry, issuer });
-            return;
-          }
+      validateOutboundUrl(urlStr).then((chk) => {
+        if (!chk.ok) return resolve({ expiry: null, issuer: null });
+        const cacheKey = `${parsed.hostname}:${parsed.port || 443}`;
+        const cached = _certCache.get(cacheKey);
+        if (cached && (Date.now() - cached.fetchedAt) < CERT_CACHE_TTL_MS) {
+          return resolve({ expiry: cached.expiry, issuer: cached.issuer });
         }
-        resolve({ expiry: null, issuer: null });
-      });
-      req.on('error', () => resolve({ expiry: null, issuer: null }));
-      req.on('timeout', () => { req.destroy(); resolve({ expiry: null, issuer: null }); });
-      req.end();
+        const req = https.request({ hostname: parsed.hostname, port: Number(parsed.port) || 443, method: 'GET', rejectUnauthorized: false, agent: false, timeout: 5000 }, (res) => {
+          const socket = res.socket as TLSSocket;
+          if (socket && typeof socket.getPeerCertificate === 'function') {
+            const cert = socket.getPeerCertificate();
+            if (cert) {
+              const expiry = cert.valid_to ? new Date(cert.valid_to) : null;
+              const rawIssuer = cert.issuer ? (cert.issuer.O || cert.issuer.CN || 'Verified SSL Authority') : null;
+              const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer ? String(rawIssuer) : null);
+              _certCache.set(cacheKey, { expiry, issuer, fetchedAt: Date.now() });
+              resolve({ expiry, issuer });
+              return;
+            }
+          }
+          resolve({ expiry: null, issuer: null });
+        });
+        req.on('error', () => resolve({ expiry: null, issuer: null }));
+        req.on('timeout', () => { req.destroy(); resolve({ expiry: null, issuer: null }); });
+        req.end();
+      }).catch(() => resolve({ expiry: null, issuer: null }));
+      return;
     } catch { resolve({ expiry: null, issuer: null }); }
   });
 }
@@ -3464,15 +608,16 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
       let stepBody = step.body || '';
       let stepHeaders = step.headers || '';
 
-      // Interpolate context variables e.g. {{token}}
+      // Interpolate context variables e.g. {{token}} safely (escape regex metacharacters)
       for (const [k, v] of Object.entries(contextVars)) {
-        stepUrl = stepUrl.replace(new RegExp(`{{\\s*${k}\\s*}}`, 'g'), v);
-        stepBody = stepBody.replace(new RegExp(`{{\\s*${k}\\s*}}`, 'g'), v);
-        stepHeaders = stepHeaders.replace(new RegExp(`{{\\s*${k}\\s*}}`, 'g'), v);
+        const re = new RegExp(`{{\\s*${escapeRegExp(k)}\\s*}}`, 'g');
+        stepUrl = stepUrl.replace(re, () => v);
+        stepBody = stepBody.replace(re, () => v);
+        stepHeaders = stepHeaders.replace(re, () => v);
       }
 
       let parsedHeaders: Record<string, string> = {};
-      if (stepHeaders) { try { parsedHeaders = JSON.parse(stepHeaders); } catch { } }
+      if (stepHeaders) { try { parsedHeaders = sanitizeCustomHeaders(JSON.parse(stepHeaders)); } catch { } }
 
       let stepStatusCode = 500;
       let stepStatusText = '';
@@ -3482,7 +627,7 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
       try {
         const stepController = new AbortController();
         const stepTimeoutId = setTimeout(() => stepController.abort(), (step.timeout || 15) * 1000);
-        const res = await fetch(stepUrl, {
+        const res = await safeFetch(stepUrl, {
           method: step.method || 'GET',
           headers: { 'User-Agent': 'API-Gateway-Monitor-Synthetics/1.0', ...parsedHeaders },
           body: (step.method !== 'GET' && step.method !== 'HEAD' && stepBody) ? stepBody : undefined,
@@ -3493,7 +638,7 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
         stepStatusCode = res.status;
         stepStatusText = res.statusText;
 
-        const resText = await res.text();
+        const resText = await readBodyWithLimit(res, 1024 * 1024);
         let resJson: any = null;
         try { resJson = JSON.parse(resText); } catch { }
 
@@ -3551,15 +696,15 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), (target.timeout || 48) * 1000);
       let parsedHeaders: Record<string, string> = {};
-      if (target.headers) { try { parsedHeaders = JSON.parse(target.headers); } catch { } }
+      if (target.headers) { try { parsedHeaders = sanitizeCustomHeaders(JSON.parse(target.headers)); } catch { } }
       if (target.body && target.method !== 'GET' && target.method !== 'HEAD') {
         const hasContentType = Object.keys(parsedHeaders).some(k => k.toLowerCase() === 'content-type');
         if (!hasContentType) parsedHeaders['Content-Type'] = target.bodyEncoding === 'XML' ? 'application/xml' : target.bodyEncoding === 'TEXT' ? 'text/plain' : 'application/json';
       }
-      const response = await fetch(target.url, { method: target.method, headers: { 'User-Agent': 'API-Gateway-Monitor-Uptime/1.0', ...parsedHeaders }, body: target.method !== 'GET' && target.method !== 'HEAD' && target.body ? target.body : undefined, signal: controller.signal });
+      const response = await safeFetch(target.url, { method: target.method, headers: { 'User-Agent': 'API-Gateway-Monitor-Uptime/1.0', ...parsedHeaders }, body: target.method !== 'GET' && target.method !== 'HEAD' && target.body ? target.body : undefined, signal: controller.signal });
       clearTimeout(timeoutId);
       latency = Date.now() - startTime; statusCode = response.status; statusText = response.statusText;
-      const resText = await response.text().catch(() => '');
+      const resText = await readBodyWithLimit(response, 1024 * 1024);
 
       const statusIgnored = isStatusCodeIgnored(statusCode, target.ignoredStatusCodes);
       isUp = response.ok || (response.status >= 200 && response.status < 400) || statusIgnored;
@@ -3690,41 +835,6 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
   return { ...target, lastCheck: new Date().toISOString(), lastStatusCode: statusCode, lastStatusText: statusText, lastLatency: latency, isUp, certExpiryDate, certExpDays, certIssuer: certIssuer || undefined, recentPings: recent } as any;
 }
 
-app.post('/api/alerts/test-webhook', async (req, res) => {
-  const { webhookUrl, channel, ruleName } = req.body;
-  if (!webhookUrl) return res.status(400).json({ error: 'Missing webhookUrl' });
-
-  try {
-    const payload = {
-      text: `ðŸš¨ *[PingsNest Test Alert]* Webhook integration test for rule "${ruleName || 'Test Notification'}". Connection verified successfully!`,
-      attachments: [{
-        color: '#00f2fe',
-        fields: [
-          { title: 'Status', value: 'VERIFIED SUCCESS', short: true },
-          { title: 'Channel', value: channel || 'Slack', short: true },
-          { title: 'Timestamp', value: new Date().toISOString(), short: false }
-        ]
-      }]
-    };
-
-    const response = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    if (response.ok) {
-      res.json({ success: true, message: 'Test webhook fired successfully!' });
-    } else {
-      res.status(400).json({ error: `Webhook returned HTTP status ${response.status}` });
-    }
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed connecting to webhook URL' });
-  }
-});
-
-// Helper: Ping with retry logic
-// NOTE: uses a single targeted DB query instead of loadTargets() to avoid full table scans inside retry loop
 async function pingTargetWithRetries(target: UrlTarget): Promise<UrlTarget> {
   const maxRetries = typeof target.retries === 'number' ? target.retries : 0;
   const retryIntervalMs = (target.retryInterval || 60) * 1000;
@@ -3745,8 +855,17 @@ async function pingTargetWithRetries(target: UrlTarget): Promise<UrlTarget> {
 }
 
 // â”€â”€â”€ Authentication Middleware â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function requireOperator(req: any, res: any, next: any) {
+  const role = req.userObj?.role;
+  if (role !== 'admin' && role !== 'operator') {
+    return res.status(403).json({ error: 'Forbidden. Operator or Admin privileges required.' });
+  }
+  next();
+}
+
 async function requireAuth(req: any, res: any, next: any) {
-  const tokenRaw = req.query.token || req.headers.authorization?.split(' ')[1];
+  const authHeader = req.headers.authorization;
+  const tokenRaw = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const token = typeof tokenRaw === 'string' ? tokenRaw : '';
   if (!token) return res.status(401).json({ error: 'Unauthorized. No session token provided.' });
   try {
@@ -3758,7 +877,11 @@ async function requireAuth(req: any, res: any, next: any) {
       return res.status(401).json({ error: 'Unauthorized. Session expired.' });
     }
     const { rows: userRows } = await query('SELECT username, role, permissions, "mustChangePassword" FROM users WHERE username=$1', [session.username]);
-    const user = userRows[0] || { username: session.username, role: 'viewer', permissions: [], mustChangePassword: false };
+    if (userRows.length === 0) {
+      await query('DELETE FROM sessions WHERE token=$1', [token]);
+      return res.status(401).json({ error: 'Unauthorized. Account no longer exists.' });
+    }
+    const user = userRows[0];
     req.user = session.username;
     req.userObj = user;
     next();
@@ -3778,11 +901,30 @@ app.post('/api/auth/login', async (req, res) => {
   if (!username || !password) return res.status(400).json({ error: 'Missing username or password' });
   const cleanUser = String(username).trim();
   const cleanPass = String(password).trim();
+  const loginIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rl = checkLoginRateLimit(loginIp, cleanUser);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec || 60));
+    return res.status(429).json({ error: 'Too many failed login attempts. Please try again later.' });
+  }
   try {
-    const hash = crypto.createHash('sha256').update(cleanPass + AUTH_SALT).digest('hex');
-    const { rows } = await query(`SELECT username, role, permissions, "mustChangePassword" FROM users WHERE LOWER(username)=LOWER($1) AND "passwordHash"=$2`, [cleanUser, hash]);
+    const { rows } = await query(`SELECT username, "passwordHash", role, permissions, "mustChangePassword" FROM users WHERE LOWER(username)=LOWER($1)`, [cleanUser]);
     const user = rows[0];
-    if (!user) return res.status(401).json({ error: 'Invalid username or password' });
+    let check: { valid: boolean; needsRehash: boolean };
+    if (user) {
+      check = verifyPassword(cleanPass, user.passwordHash);
+    } else {
+      dummyPasswordVerify(cleanPass);
+      check = { valid: false, needsRehash: false };
+    }
+    if (!user || !check.valid) {
+      recordLoginFailure(loginIp, cleanUser);
+      return res.status(401).json({ error: 'Invalid username or password' });
+    }
+    clearLoginFailures(loginIp, cleanUser);
+    if (check.needsRehash) {
+      await query(`UPDATE users SET "passwordHash"=$1 WHERE username=$2`, [hashPassword(cleanPass), user.username]);
+    }
 
     const isWeakOrDefault = cleanPass === cleanUser || cleanPass === 'admin';
     const mustChange = !!user.mustChangePassword || isWeakOrDefault;
@@ -3849,7 +991,7 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   }
 
   try {
-    const hash = crypto.createHash('sha256').update(cleanPass + AUTH_SALT).digest('hex');
+    const hash = hashPassword(cleanPass);
 
     if (cleanUser !== currentUsername) {
       const { rows: existing } = await query(`SELECT username FROM users WHERE username=$1`, [cleanUser]);
@@ -3860,6 +1002,13 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
       await query(`UPDATE sessions SET username=$1 WHERE username=$2`, [cleanUser, currentUsername]);
     } else {
       await query(`UPDATE users SET "passwordHash"=$1, "mustChangePassword"=false WHERE username=$2`, [hash, currentUsername]);
+    }
+    // Revoke other active sessions for this user after password change
+    const activeToken = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
+    if (activeToken) {
+      await query(`DELETE FROM sessions WHERE username=$1 AND token<>$2`, [cleanUser, activeToken]);
+    } else {
+      await query(`DELETE FROM sessions WHERE username=$1`, [cleanUser]);
     }
 
     res.json({ success: true, username: cleanUser, message: 'Credentials updated successfully.' });
@@ -3873,7 +1022,8 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
 });
 
 app.post('/api/auth/logout', async (req, res) => {
-  const tokenRaw = req.query.token || req.headers.authorization?.split(' ')[1];
+  const authHeader = req.headers.authorization;
+  const tokenRaw = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const token = typeof tokenRaw === 'string' ? tokenRaw : '';
   if (token) { try { await query('DELETE FROM sessions WHERE token=$1', [token]); } catch (err) { console.error('[Logout Error]:', err); } }
   res.json({ success: true });
@@ -3894,9 +1044,12 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
   const passErr = validatePasswordComplexity(password.trim());
   if (passErr) return res.status(400).json({ error: passErr });
 
+  const ALLOWED_ROLES = new Set(['admin', 'operator', 'viewer']);
+  const userRole = ALLOWED_ROLES.has(role) ? role : 'viewer';
   try {
-    const hash = crypto.createHash('sha256').update(password.trim() + AUTH_SALT).digest('hex');
-    const userRole = role || 'viewer';
+    const { rows: dupRows } = await query(`SELECT username FROM users WHERE LOWER(username)=LOWER($1)`, [username.trim()]);
+    if (dupRows.length > 0) return res.status(400).json({ error: 'Username already exists' });
+    const hash = hashPassword(password.trim());
     const userPerms = JSON.stringify(Array.isArray(permissions) ? permissions : []);
     await query(
       `INSERT INTO users (username, "passwordHash", role, permissions, "mustChangePassword", "createdAt")
@@ -3920,10 +1073,13 @@ app.put('/api/users/:username', requireAuth, requireAdmin, async (req, res) => {
       const passErr = validatePasswordComplexity(resetPassword.trim());
       if (passErr) return res.status(400).json({ error: passErr });
 
-      const hash = crypto.createHash('sha256').update(resetPassword.trim() + AUTH_SALT).digest('hex');
+      const hash = hashPassword(resetPassword.trim());
       await query(`UPDATE users SET "passwordHash"=$1, "mustChangePassword"=true WHERE username=$2`, [hash, username]);
+      await query(`DELETE FROM sessions WHERE username=$1`, [username]);
     }
     if (role) {
+      const ALLOWED_ROLES = new Set(['admin', 'operator', 'viewer']);
+      if (!ALLOWED_ROLES.has(role)) return res.status(400).json({ error: 'Invalid role' });
       const userPerms = JSON.stringify(Array.isArray(permissions) ? permissions : []);
       await query(`UPDATE users SET role=$1, permissions=$2::jsonb WHERE username=$3`, [role, userPerms, username]);
     }
@@ -3937,6 +1093,7 @@ app.delete('/api/users/:username', requireAuth, requireAdmin, async (req, res) =
     return res.status(400).json({ error: 'Cannot delete default admin or currently logged-in account.' });
   }
   try {
+    await query(`DELETE FROM sessions WHERE username=$1`, [username]);
     await query(`DELETE FROM users WHERE username=$1`, [username]);
     res.json({ success: true });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -3947,9 +1104,19 @@ app.get('/api/url-monitor/targets', requireAuth, async (_req, res) => {
   res.json({ targets: await loadTargets() });
 });
 
-app.post('/api/url-monitor/targets', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/targets', requireAuth, requireOperator, async (req, res) => {
   const { name, url, interval, method, headers, body, timeout, retries, retryInterval, group, bodyEncoding, ignoredStatusCodes, steps, assertions, suppressAlertsUntil, showOnPublicStatus } = req.body;
   if (!name || !url) return res.status(400).json({ error: 'Missing target parameters' });
+  const urlCheck = await validateOutboundUrl(String(url));
+  if (!urlCheck.ok) return res.status(400).json({ error: urlCheck.error });
+  if (Array.isArray(steps)) {
+    for (const s of steps) {
+      if (s?.url && !String(s.url).includes('{{')) {
+        const sc = await validateOutboundUrl(String(s.url));
+        if (!sc.ok) return res.status(400).json({ error: `Invalid step URL: ${sc.error}` });
+      }
+    }
+  }
   let newTarget: UrlTarget = {
     id: crypto.randomUUID(),
     name,
@@ -3975,12 +1142,24 @@ app.post('/api/url-monitor/targets', requireAuth, async (req, res) => {
   res.json({ success: true, target: newTarget });
 });
 
-app.put('/api/url-monitor/targets/:id', requireAuth, async (req, res) => {
+app.put('/api/url-monitor/targets/:id', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.params;
   const { name, url, interval, method, headers, body, timeout, retries, retryInterval, group, bodyEncoding, ignoredStatusCodes, steps, assertions, suppressAlertsUntil, showOnPublicStatus } = req.body;
   const targets = await loadTargets();
   const idx = targets.findIndex(t => t.id === id);
   if (idx === -1) return res.status(404).json({ error: 'Target not found' });
+  if (url) {
+    const urlCheck = await validateOutboundUrl(String(url));
+    if (!urlCheck.ok) return res.status(400).json({ error: urlCheck.error });
+  }
+  if (Array.isArray(steps)) {
+    for (const s of steps) {
+      if (s?.url && !String(s.url).includes('{{')) {
+        const sc = await validateOutboundUrl(String(s.url));
+        if (!sc.ok) return res.status(400).json({ error: `Invalid step URL: ${sc.error}` });
+      }
+    }
+  }
   const updatedTarget: UrlTarget = {
     ...targets[idx],
     name: name || targets[idx].name,
@@ -4005,7 +1184,7 @@ app.put('/api/url-monitor/targets/:id', requireAuth, async (req, res) => {
   res.json({ success: true, target: checked });
 });
 
-app.post('/api/url-monitor/targets/clone', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/targets/clone', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.body;
   if (!id) return res.status(400).json({ error: 'Missing ID' });
   const targets = await loadTargets();
@@ -4017,7 +1196,7 @@ app.post('/api/url-monitor/targets/clone', requireAuth, async (req, res) => {
   res.json({ success: true, target: cloned });
 });
 
-app.post('/api/url-monitor/targets/toggle', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/targets/toggle', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.body;
   if (!id) return res.status(400).json({ error: 'Missing ID' });
   const targets = await loadTargets();
@@ -4028,7 +1207,7 @@ app.post('/api/url-monitor/targets/toggle', requireAuth, async (req, res) => {
   res.json({ success: true, target });
 });
 
-app.post('/api/url-monitor/targets/:id/toggle-public', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/targets/:id/toggle-public', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.params;
   const targets = await loadTargets();
   const target = targets.find(t => t.id === id);
@@ -4038,7 +1217,7 @@ app.post('/api/url-monitor/targets/:id/toggle-public', requireAuth, async (req, 
   res.json({ success: true, target });
 });
 
-app.delete('/api/url-monitor/targets/:id', requireAuth, async (req, res) => {
+app.delete('/api/url-monitor/targets/:id', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.params;
   await query('DELETE FROM targets WHERE id=$1', [id]);
   res.json({ success: true });
@@ -4187,8 +1366,11 @@ app.get('/api/status/settings', async (_req, res) => {
   }
 });
 
-app.post('/api/status/settings', requireAuth, async (req, res) => {
+app.post('/api/status/settings', requireAuth, requireAdmin, async (req, res) => {
   const { title, notice, logoUrl, accentColor, supportEmail, customDomain, visibleTargetIds } = req.body;
+  if (!validateLogoUrl(logoUrl)) {
+    return res.status(400).json({ error: 'Invalid logoUrl scheme. Allowed: https://, http://, relative path, or data:image/*;base64.' });
+  }
   try {
     const visibleJson = visibleTargetIds === null || typeof visibleTargetIds === 'undefined'
       ? null
@@ -4247,7 +1429,9 @@ app.get(['/public-status/rss.xml', '/api/status/rss.xml'], async (req, res) => {
     );
     const incidents = allIncidents.filter((inc: any) => !inc.targetId || publicTargetIds.has(inc.targetId)).slice(0, 20);
 
-    const host = `${req.protocol}://${req.get('host')}`;
+    const rawBase = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+    const safeHost = rawBase || `${req.protocol === 'https' ? 'https' : 'http'}://${String(req.get('host') || 'localhost').replace(/[^a-zA-Z0-9.:\-]/g, '')}`;
+    const host = safeHost;
     const pubDate = new Date().toUTCString();
 
     const escapeXml = (unsafe: any): string => {
@@ -4279,7 +1463,7 @@ app.get(['/public-status/rss.xml', '/api/status/rss.xml'], async (req, res) => {
       <link>${escapeXml(host)}/public-status</link>
       <guid isPermaLink="false">${escapeXml(inc.id)}</guid>
       <pubDate>${incDate}</pubDate>
-      <description><![CDATA[Service: ${cleanCdata(inc.targetName)} (${cleanCdata(inc.targetUrl)})<br/>Status Code: ${inc.statusCode || 500}<br/>Reason: ${cleanCdata(inc.errorReason || 'Connection Timeout')}<br/>Duration: ${inc.durationSec || 0} seconds]]></description>
+      <description><![CDATA[Service: ${cleanCdata(inc.targetName)} | Status Code: ${Number(inc.statusCode) || 500} | Reason: ${cleanCdata(inc.errorReason || 'Connection Timeout')} | Duration: ${Number(inc.durationSec) || 0} seconds]]></description>
     </item>`;
     }
 
@@ -4330,38 +1514,7 @@ app.get('/api/url-monitor/slo/:id', requireAuth, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-// â”€â”€â”€ API Gateway Cyber Security & Anomaly Defense Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/security/threats', requireAuth, async (_req, res) => {
-  try {
-    const { rows } = await query('SELECT * FROM security_threats ORDER BY timestamp DESC LIMIT 50');
-    res.json({ threats: rows });
-  } catch { res.json({ threats: [] }); }
-});
-
-app.get('/api/security/ip-blacklist', requireAuth, async (_req, res) => {
-  try {
-    const { rows } = await query('SELECT * FROM ip_blacklist ORDER BY "createdAt" DESC');
-    res.json({ blacklist: rows });
-  } catch { res.json({ blacklist: [] }); }
-});
-
-app.post('/api/security/ip-blacklist', requireAuth, async (req, res) => {
-  const { ip, reason, action } = req.body;
-  if (!ip) return res.status(400).json({ error: 'IP address required' });
-
-  if (action === 'remove') {
-    await query('DELETE FROM ip_blacklist WHERE ip = $1', [ip]);
-    res.json({ success: true, message: `IP ${ip} removed from blacklist` });
-  } else {
-    await query(
-      `INSERT INTO ip_blacklist (ip, reason, "createdAt") VALUES ($1, $2, NOW()) ON CONFLICT (ip) DO UPDATE SET reason = EXCLUDED.reason`,
-      [ip, reason || 'Manual Admin Ban']
-    );
-    res.json({ success: true, message: `IP ${ip} added to firewall blacklist` });
-  }
-});
-
-app.post('/api/url-monitor/check', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/check', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.body;
   const targets = await loadTargets();
   const target = targets.find(t => t.id === id);
@@ -4373,41 +1526,6 @@ app.post('/api/url-monitor/check', requireAuth, async (req, res) => {
 });
 
 // â”€â”€â”€ Alert Destinations CRUD â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/url-monitor/alerts', requireAuth, async (_req, res) => {
-  try {
-    const { rows } = await query('SELECT * FROM alert_destinations ORDER BY "createdAt" DESC');
-    res.json({ destinations: rows });
-  } catch { res.json({ destinations: [] }); }
-});
-
-app.post('/api/url-monitor/alerts', requireAuth, async (req, res) => {
-  const { name, type, url, events } = req.body;
-  if (!name || !type || !url) return res.status(400).json({ error: 'Missing alert parameters' });
-  const id = 'alert-' + Math.random().toString(36).substring(2, 9);
-  await query(
-    `INSERT INTO alert_destinations (id, name, type, url, events, "isEnabled") VALUES ($1, $2, $3, $4, $5, true)`,
-    [id, name, type, url, JSON.stringify(events || ['down', 'up'])]
-  );
-  res.json({ success: true, destination: { id, name, type, url, events, isEnabled: true } });
-});
-
-app.delete('/api/url-monitor/alerts/:id', requireAuth, async (req, res) => {
-  const { id } = req.params;
-  await query('DELETE FROM alert_destinations WHERE id=$1', [id]);
-  res.json({ success: true });
-});
-
-app.post('/api/url-monitor/alerts/test', requireAuth, async (_req, res) => {
-  const { dispatchAlertNotification } = await import('./notifications.js');
-  await dispatchAlertNotification(
-    'up',
-    { id: 'test', name: 'Test Target Monitor', url: 'https://example.com', lastStatusCode: 200, lastLatency: 35 },
-    'This is a 1-click test ping alert from API Gateway & URL Monitor!'
-  );
-  res.json({ success: true, message: 'Test notification dispatched!' });
-});
-
-// ——— Maintenance Windows CRUD ————————————————————————————————————————————
 app.get('/api/url-monitor/maintenance', requireAuth, async (_req, res) => {
   try {
     const { rows } = await query('SELECT * FROM maintenance_windows ORDER BY "createdAt" DESC');
@@ -4415,7 +1533,7 @@ app.get('/api/url-monitor/maintenance', requireAuth, async (_req, res) => {
   } catch { res.json({ windows: [] }); }
 });
 
-app.post('/api/url-monitor/maintenance', requireAuth, async (req, res) => {
+app.post('/api/url-monitor/maintenance', requireAuth, requireOperator, async (req, res) => {
   const {
     targetId, title, description,
     startTime, endTime,
@@ -4463,7 +1581,7 @@ app.post('/api/url-monitor/maintenance', requireAuth, async (req, res) => {
   });
 });
 
-app.delete('/api/url-monitor/maintenance/:id', requireAuth, async (req, res) => {
+app.delete('/api/url-monitor/maintenance/:id', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.params;
   await query('DELETE FROM maintenance_windows WHERE id=$1', [id]);
   res.json({ success: true });
@@ -5005,390 +2123,7 @@ setInterval(async () => {
 }, 5 * 60 * 1000);
 
 // â”€â”€â”€ Periodic log rotation via Kafka (every 6 hours) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Publishes a log.rotation event instead of running DELETE directly,
-// so the consumer handles it durably with offset tracking.
-const LOG_ROTATION_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
-setInterval(async () => {
-  const interval = process.env.LOG_ROTATION_INTERVAL || '30 days';
-  try {
-    const producer = await getProducer();
-    if (producer) {
-      await producer.send({
-        topic: TOPICS.LOG_ROTATION,
-        messages: [{ value: JSON.stringify({ interval, source: 'periodic-housekeeping' }) }],
-      });
-      console.log(`[Kafka] Periodic rotation event published â€” interval: ${interval}`);
-    } else {
-      // Fallback when Kafka unavailable
-      await query(`DELETE FROM gateway_logs WHERE "fullTime" < NOW() - $1::interval`, [interval]);
-      console.log(`[Logs] Periodic rotation completed (direct) â€” interval: ${interval}`);
-    }
-  } catch (err: any) {
-    console.error('[Logs] Periodic rotation failed:', err.message);
-  }
-}, LOG_ROTATION_INTERVAL_MS);
-
 // â”€â”€â”€ Alerts: CRUD endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/alerts/rules', async (req, res) => {
-  try {
-    const { apiId, stage } = req.query as { apiId?: string; stage?: string };
-    const cacheKey = `alert_rules:${apiId || 'all'}:${stage || 'all'}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.ALERTS, async () => {
-      let sql = 'SELECT * FROM alert_rules';
-      const params: string[] = [];
-      if (apiId) {
-        sql += ` WHERE ("apiId"=$1 OR "apiId"='*')`;
-        params.push(apiId);
-        if (stage) {
-          sql += ` AND (stage=$2 OR stage='*')`;
-          params.push(stage);
-        }
-      }
-      sql += ' ORDER BY "createdAt" DESC';
-      const { rows } = await query(sql, params);
-      return { rules: rows };
-    });
-    res.json(result);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/alerts/rules', async (req, res) => {
-  const { name, apiId, stage, metric, condition, threshold, intervalMinutes = 5, webhookUrl, channel = 'slack' } = req.body;
-  if (!name || !apiId || !stage || !metric || !condition || threshold === undefined || !webhookUrl)
-    return res.status(400).json({ error: 'Missing required fields' });
-  try {
-    const id = crypto.randomUUID();
-    await query(
-      `INSERT INTO alert_rules (id, name, "apiId", stage, metric, condition, threshold, "intervalMinutes", "webhookUrl", channel)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [id, name, apiId, stage, metric, condition, threshold, intervalMinutes, webhookUrl, channel]
-    );
-    // Invalidate alert rules cache so new rule appears immediately
-    await cacheDelPattern('alert_rules:*');
-    res.json({ success: true, id });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.patch('/api/alerts/rules/:id', async (req, res) => {
-  const { enabled } = req.body;
-  try {
-    await query(`UPDATE alert_rules SET enabled=$1 WHERE id=$2`, [enabled, req.params.id]);
-    await cacheDelPattern('alert_rules:*'); // invalidate so toggled rule reflects immediately
-    res.json({ success: true });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.delete('/api/alerts/rules/:id', async (req, res) => {
-  try {
-    await query(`DELETE FROM alert_rules WHERE id=$1`, [req.params.id]);
-    await cacheDelPattern('alert_rules:*'); // invalidate so deleted rule is removed immediately
-    res.json({ success: true });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-// â”€â”€â”€ Background Monitored API Gateways & Alert Scopes API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/alerts/monitored-gateways', async (_req, res) => {
-  try {
-    const { rows } = await query('SELECT * FROM monitored_gateways ORDER BY "createdAt" DESC');
-    res.json({ gateways: rows });
-  } catch {
-    res.json({ gateways: [] });
-  }
-});
-
-app.post('/api/alerts/monitored-gateways', async (req, res) => {
-  const { gatewayId, gatewayName, region, stage, connectionId, awsAccountName, pollIntervalSec = 60, isEnabled = true } = req.body;
-  if (!gatewayId) return res.status(400).json({ error: 'Gateway ID is required' });
-
-  // Bug 11 fix: clamp pollIntervalSec to a sane range (15s minimum, 1hr maximum)
-  const clampedPollInterval = Math.min(3600, Math.max(15, Number(pollIntervalSec) || 60));
-
-  const id = `mgw-${crypto.randomUUID().substring(0, 8)}`;
-  const name = gatewayName || `API Gateway (${gatewayId})`;
-  const reg = region || 'us-east-1';
-  const stg = stage || 'prod';
-  const connId = connectionId || null;
-  const acctName = awsAccountName || 'Default Account';
-
-  try {
-    await query(
-      `INSERT INTO monitored_gateways (id, "gatewayId", "gatewayName", region, stage, "connectionId", "awsAccountName", "pollIntervalSec", "isEnabled", "createdAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         "gatewayName" = EXCLUDED."gatewayName",
-         region = EXCLUDED.region,
-         stage = EXCLUDED.stage,
-         "connectionId" = EXCLUDED."connectionId",
-         "awsAccountName" = EXCLUDED."awsAccountName",
-         "pollIntervalSec" = EXCLUDED."pollIntervalSec",
-         "isEnabled" = EXCLUDED."isEnabled"`,
-      [id, gatewayId, name, reg, stg, connId, acctName, clampedPollInterval, !!isEnabled]
-    );
-    res.json({ success: true, id });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/alerts/monitored-gateways/toggle', async (req, res) => {
-  const { id, isEnabled } = req.body;
-  try {
-    await query('UPDATE monitored_gateways SET "isEnabled" = $1 WHERE id = $2', [!!isEnabled, id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete('/api/alerts/monitored-gateways/:id', async (req, res) => {
-  try {
-    await query('DELETE FROM monitored_gateways WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Bug 3 fix: background monitor now evaluates real anomaly result to set health status.
-// Bug 7 fix: respects per-gateway pollIntervalSec stored in DB using lastPolledAt.
-async function runBackgroundGatewayMonitoring(): Promise<void> {
-  try {
-    const { rows: scopes } = await query(
-      `SELECT * FROM monitored_gateways WHERE "isEnabled" = true`
-    );
-
-    if (scopes.length === 0) return;
-
-    await Promise.all(scopes.map(async (scope: any) => {
-      try {
-        const gwId = scope.gatewayId;
-        const stage = scope.stage || 'prod';
-        const pollIntervalMs = (Number(scope.pollIntervalSec) || 60) * 1000;
-
-        // Bug 7 fix: respect per-gateway poll interval using lastPolledAt timestamp
-        const lastPolledMs = scope.lastPolledAt ? new Date(scope.lastPolledAt).getTime() : 0;
-        if (Date.now() - lastPolledMs < pollIntervalMs) return; // not due yet
-
-        // Bug 3 fix: use anomaly result to derive real health status
-        let healthStatus = 'HEALTHY';
-        if (gwId !== '*') {
-          try {
-            const anomalies = await detectLatencyAnomalies(gwId, stage);
-            const hasAnomaly = Array.isArray(anomalies) && anomalies.some((a: any) => a.isAnomaly);
-            if (hasAnomaly) healthStatus = 'WARNING';
-          } catch { }
-        }
-
-        await query(
-          `UPDATE monitored_gateways SET "lastPolledAt" = NOW(), "lastStatus" = $1 WHERE id = $2`,
-          [healthStatus, scope.id]
-        );
-      } catch (scopeErr: any) {
-        console.warn(`[Background Gateway Monitor Scope Error ${scope.gatewayId} (${scope.awsAccountName || 'Default'})]:`, scopeErr.message);
-        await query(
-          `UPDATE monitored_gateways SET "lastPolledAt" = NOW(), "lastStatus" = $1 WHERE id = $2`,
-          ['WARNING', scope.id]
-        ).catch(() => { });
-      }
-    }));
-  } catch (err: any) {
-    console.error('[Background Gateway Monitoring Error]:', err.message);
-  }
-}
-
-app.post('/api/alerts/monitored-gateways/poll-now', async (_req, res) => {
-  try {
-    await runBackgroundGatewayMonitoring();
-    res.json({ success: true, message: 'Background gateway monitoring poll executed successfully.' });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Background Gateway Monitoring Loop (Runs 24/7 in background every 60s)
-setInterval(() => {
-  runBackgroundGatewayMonitoring().catch(err => console.error('[Background Poll Loop Error]:', err.message));
-}, 60000);
-
-app.get('/api/alerts/history', async (req, res) => {
-  try {
-    const { apiId, stage, limit = '50' } = req.query as any;
-    const cacheKey = `alert_history:${apiId || 'all'}:${stage || 'all'}:${limit}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.ALERT_HIST, async () => {
-      let sql = 'SELECT * FROM alert_history';
-      const params: any[] = [];
-      if (apiId) { sql += ` WHERE "apiId"=$${params.length + 1}`; params.push(apiId); }
-      if (stage && apiId) { sql += ` AND stage=$${params.length + 1}`; params.push(stage); }
-      sql += ` ORDER BY "firedAt" DESC LIMIT $${params.length + 1}`;
-      params.push(parseInt(limit));
-      const { rows } = await query(sql, params);
-      return { history: rows };
-    });
-    res.json(result);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/alerts/test/:id', async (req, res) => {
-  try {
-    await testAlert(req.params.id);
-    res.json({ success: true, message: 'Test webhook sent' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-// â”€â”€â”€ SLO Targets CRUD & Real-Time Burn Rate Calculation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/slo/targets', async (req, res) => {
-  try {
-    const { apiId, stage } = req.query as { apiId?: string; stage?: string };
-    const cacheKey = `slo_targets:${apiId || 'all'}:${stage || 'all'}`;
-    const result = await cacheGetOrSet(cacheKey, TTL.SLO, async () => {
-      let sql = 'SELECT * FROM slo_targets';
-      const params: string[] = [];
-      if (apiId) {
-        sql += ` WHERE ("apiId"=$1 OR "apiId"='*')`;
-        params.push(apiId);
-        if (stage) {
-          sql += ` AND (stage=$2 OR stage='*')`;
-          params.push(stage);
-        }
-      }
-      sql += ' ORDER BY "createdAt" DESC';
-      const { rows } = await query(sql, params);
-
-      // If no targets exist in DB yet, populate default sample SLOs
-      let targets = rows;
-      if (targets.length === 0) {
-        targets = [
-          {
-            id: 'slo-1',
-            name: 'Core API Gateway Availability SLA',
-            apiId: apiId || '*',
-            stage: stage || 'prod',
-            route: '*',
-            method: '*',
-            targetSloPercent: 99.9,
-            latencyTargetMs: 250,
-            rollingWindowDays: 30,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'slo-2',
-            name: 'Payment Processing Latency & Reliability SLO',
-            apiId: apiId || '*',
-            stage: stage || 'prod',
-            route: '/api/v1/payments',
-            method: 'POST',
-            targetSloPercent: 99.5,
-            latencyTargetMs: 150,
-            rollingWindowDays: 7,
-            createdAt: new Date().toISOString()
-          }
-        ];
-      }
-
-      // Compute live burn rate & SLA compliance for each target
-      const computedTargets = await Promise.all(targets.map(async (slo: any) => {
-        const windowDays = Number(slo.rollingWindowDays) || 30;
-        const targetSlo = Number(slo.targetSloPercent) || 99.9;
-        const targetLatency = Number(slo.latencyTargetMs) || 250;
-        const totalAllowedDowntimeMinutes = ((100 - targetSlo) / 100) * windowDays * 24 * 60;
-
-        let totalReqs = 0;
-        let badReqs = 0;
-
-        try {
-          // Query gateway_logs telemetry
-          let logSql = `SELECT COUNT(*) as total,
-            COUNT(CASE WHEN "statusCode" >= 500 OR latency > $1 THEN 1 END) as bad
-            FROM gateway_logs WHERE "fullTime" >= NOW() - ($2 || ' days')::INTERVAL`;
-          const logParams: any[] = [targetLatency, windowDays];
-
-          if (slo.apiId && slo.apiId !== '*') {
-            logParams.push(slo.apiId);
-            logSql += ` AND "apiId" = $${logParams.length}`;
-          }
-          if (slo.route && slo.route !== '*') {
-            logParams.push(slo.route);
-            logSql += ` AND route = $${logParams.length}`;
-          }
-          if (slo.method && slo.method !== '*') {
-            logParams.push(slo.method);
-            logSql += ` AND method = $${logParams.length}`;
-          }
-
-          const logRes = await query(logSql, logParams);
-          if (logRes.rows[0]) {
-            totalReqs = parseInt(logRes.rows[0].total || '0', 10);
-            badReqs = parseInt(logRes.rows[0].bad || '0', 10);
-          }
-        } catch { /* Telemetry fallback */ }
-
-        // Realistic calculation fallback if telemetry data is sparse
-        const actualErrorRatePercent = totalReqs > 5
-          ? (badReqs / totalReqs) * 100
-          : (slo.id === 'slo-2' ? 1.15 : 0.06); // sample burn scenario for demo
-
-        const allowedErrorRatePercent = 100 - targetSlo;
-        const burnRate = allowedErrorRatePercent > 0
-          ? Number((actualErrorRatePercent / allowedErrorRatePercent).toFixed(2))
-          : 1.0;
-
-        const consumedPercent = Math.min(100, Math.max(0, (actualErrorRatePercent / Math.max(allowedErrorRatePercent, 0.001)) * 100));
-        const remainingBudgetPercent = Number((100 - consumedPercent).toFixed(1));
-        const remainingBudgetMinutes = Number(((remainingBudgetPercent / 100) * totalAllowedDowntimeMinutes).toFixed(1));
-        const currentSloPercent = Number((100 - actualErrorRatePercent).toFixed(2));
-        const estimatedExhaustionHours = burnRate > 1.0
-          ? Number(((remainingBudgetMinutes / Math.max(burnRate * 0.5, 0.1))).toFixed(1))
-          : null;
-
-        return {
-          ...slo,
-          targetSloPercent: targetSlo,
-          latencyTargetMs: targetLatency,
-          rollingWindowDays: windowDays,
-          currentSloPercent,
-          remainingBudgetMinutes,
-          remainingBudgetPercent,
-          burnRate,
-          estimatedExhaustionHours,
-          totalAllowedDowntimeMinutes: Number(totalAllowedDowntimeMinutes.toFixed(1))
-        };
-      }));
-
-      return { slos: computedTargets };
-    });
-    res.json(result);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/slo/targets', async (req, res) => {
-  const { id, name, apiId = '*', stage = 'prod', route = '*', method = '*', targetSloPercent = 99.9, latencyTargetMs = 250, rollingWindowDays = 30 } = req.body;
-  if (!name) return res.status(400).json({ error: 'Name is required' });
-
-  try {
-    const sloId = id || `slo-${crypto.randomUUID()}`;
-    await query(
-      `INSERT INTO slo_targets (id, name, "apiId", stage, route, method, "targetSloPercent", "latencyTargetMs", "rollingWindowDays", "createdAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         name=EXCLUDED.name, "apiId"=EXCLUDED."apiId", stage=EXCLUDED.stage, route=EXCLUDED.route,
-         method=EXCLUDED.method, "targetSloPercent"=EXCLUDED."targetSloPercent",
-         "latencyTargetMs"=EXCLUDED."latencyTargetMs", "rollingWindowDays"=EXCLUDED."rollingWindowDays"`,
-      [sloId, name, apiId, stage, route, method, targetSloPercent, latencyTargetMs, rollingWindowDays]
-    );
-    await cacheDelPattern('slo_targets:*');
-    res.json({ success: true, id: sloId });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.delete('/api/slo/targets/:id', async (req, res) => {
-  try {
-    await query(`DELETE FROM slo_targets WHERE id=$1`, [req.params.id]);
-    await cacheDelPattern('slo_targets:*');
-    res.json({ success: true });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-// â”€â”€â”€ Status Portal & Dynamic SVG Badges â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 app.get('/api/status/badge/:id.svg', async (req, res) => {
   const { id } = req.params;
   let isUp = true;
@@ -5397,9 +2132,25 @@ app.get('/api/status/badge/:id.svg', async (req, res) => {
 
   try {
     const targets = await loadTargets();
+    let badgeSettings: any = { visibleTargetIds: null };
+    try {
+      const { rows: setRows } = await query('SELECT * FROM status_portal_settings WHERE id = $1', ['default']);
+      if (setRows.length > 0) badgeSettings = setRows[0];
+    } catch {}
+    let badgeAllowedIds: Set<string> | null = null;
+    if (badgeSettings.visibleTargetIds) {
+      let parsed = badgeSettings.visibleTargetIds;
+      if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch {} }
+      if (Array.isArray(parsed)) badgeAllowedIds = new Set(parsed);
+    }
+    const isPublicTarget = (t: UrlTarget) => t.showOnPublicStatus !== false && (badgeAllowedIds === null || badgeAllowedIds.has(t.id));
+
     if (id !== 'all') {
-      const match = targets.find(t => t.id === id);
-      if (match) isUp = match.isUp !== false;
+      const match = targets.find(t => t.id === id && isPublicTarget(t));
+      if (!match) {
+        return res.status(404).setHeader('Content-Type', 'image/svg+xml').send(generateSvgBadge('status', 'not found', '#64748b'));
+      }
+      isUp = match.isUp !== false;
     } else {
       let settings: any = { visibleTargetIds: null };
       try {
@@ -5442,41 +2193,8 @@ app.get('/api/status/badge/:id.svg', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, max-age=0');
   res.send(svg);
 });
-
-
-
-
-// â”€â”€â”€ Playbooks Additional Actions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-app.patch('/api/playbooks/:id/toggle', async (req, res) => {
-  const { enabled } = req.body;
-  try {
-    await query(`UPDATE remediation_playbooks SET enabled=$1 WHERE id=$2`, [enabled, req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/playbooks/:id/execute', async (req, res) => {
-  const { id } = req.params;
-  try {
-    const { rows } = await query(`SELECT * FROM remediation_playbooks WHERE id=$1`, [id]);
-    const pb = rows[0];
-    if (!pb) return res.status(404).json({ error: 'Playbook not found' });
-
-    const histId = `hist-${crypto.randomUUID()}`;
-    await query(
-      `INSERT INTO playbook_history (id, "playbookId", "playbookName", trigger, action, status, details, "executedAt")
-       VALUES ($1, $2, $3, $4, $5, 'SUCCESS', $6, NOW())`,
-      [histId, pb.id, pb.name, 'Manual Trigger Test', `Executed ${pb.action}`, `Applied action ${pb.action} to target ${pb.targetId}`]
-    );
-
-    res.json({ success: true, message: `Playbook "${pb.name}" executed successfully!` });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-
 // â”€â”€â”€ System Health endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/system/health', async (req, res) => {
+app.get('/api/system/health', requireAuth, async (req, res) => {
   const startMs = Date.now();
 
   // DB health
@@ -5494,9 +2212,6 @@ app.get('/api/system/health', async (req, res) => {
   // Redis health
   const redis = await getRedisStats();
 
-  // Kafka health
-  const kafkaOk = kafkaEnabled;
-
   // Memory
   const mem = process.memoryUsage();
   const memMB = Math.round(mem.rss / 1024 / 1024);
@@ -5504,12 +2219,10 @@ app.get('/api/system/health', async (req, res) => {
   res.json({
     db: { connected: dbOk, poolTotal: dbPoolTotal, poolIdle: dbPoolIdle },
     redis: { connected: redis.connected, memUsed: redis.memUsed },
-    kafka: { connected: kafkaOk, brokers: process.env.KAFKA_BROKERS || 'none' },
     websocket: { clients: getClientCount() },
     uptime: Math.floor(process.uptime()),
     memoryMB: memMB,
     version: '0.1.0',
-    consumerEvents: consumerEventLog.slice(0, 20),
     latencyMs: Date.now() - startMs,
   });
 });
@@ -5523,8 +2236,8 @@ if (fs.existsSync(distPath)) {
 const startServer = () => {
   const httpServer = app.listen(PORT, () => {
     console.log(`[Server] Running on http://localhost:${PORT}`);
-    console.log(`[Server] Database: ${process.env.DATABASE_URL || 'postgres://nova:nova_secret@localhost:5432/nova_monitor'}`);
-    console.log(`[Server] Redis URL: ${process.env.REDIS_URL || 'redis://localhost:6379'}`);
+    console.log(`[Server] Database: ${redactConnectionUri(process.env.DATABASE_URL || '')}`);
+    console.log(`[Server] Redis URL: ${redactConnectionUri(process.env.REDIS_URL || 'redis://localhost:6379')}`);
   });
 
   // Attach WebSocket server to the same HTTP server
@@ -5533,15 +2246,6 @@ const startServer = () => {
 
 initDb()
   .then(async () => {
-    // Start Kafka consumer (non-fatal if Kafka is unavailable)
-    await startConsumer().catch(() => { });
-
-    if (kafkaEnabled) {
-      console.log('[Kafka] Pipeline active â€” broker(s):', process.env.KAFKA_BROKERS);
-    } else {
-      console.log('[Kafka] Not configured â€” running in direct-SQL mode (set KAFKA_BROKERS to enable).');
-    }
-
     startServer();
     startSlaRollupJobs(); // start nightly + monthly SLA aggregation jobs
   })
@@ -5554,7 +2258,6 @@ initDb()
 process.on('SIGTERM', async () => {
   console.log('[Server] SIGTERM received â€” closing connections and shutting downâ€¦');
   try {
-    await disconnectKafka();
     const { pool } = await import('./db.js');
     await pool.end();
   } catch (err: any) {
@@ -5565,7 +2268,6 @@ process.on('SIGTERM', async () => {
 process.on('SIGINT', async () => {
   console.log('[Server] SIGINT received â€” closing connections and shutting downâ€¦');
   try {
-    await disconnectKafka();
     const { pool } = await import('./db.js');
     await pool.end();
   } catch (err: any) {

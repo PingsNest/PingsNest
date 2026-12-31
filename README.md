@@ -1,160 +1,188 @@
 <div align="center">
 
-# ⚡ PingsNest
+# PingsNest
 
-### **Unified AWS API Gateway, Lambda & Endpoint Observability Platform**
+### **Self-Hosted URL Uptime Monitoring, Status Portal & Alerting Platform**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![React](https://img.shields.io/badge/React-19.0-61dafb.svg?logo=react)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue.svg?logo=typescript)](https://www.typescriptlang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![React](https://img.shields.io/badge/React-19-61dafb.svg?logo=react)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6-blue.svg?logo=typescript)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-20+-green.svg?logo=node.js)](https://nodejs.org/)
-[![Vite](https://img.shields.io/badge/Vite-6.0-646cff.svg?logo=vite)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-8-646cff.svg?logo=vite)](https://vitejs.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ed.svg?logo=docker)](https://www.docker.com/)
 
-**PingsNest** is an open-source, full-stack SRE observability and synthetic monitoring platform built for AWS API Gateway, AWS Lambda serverless fleets, and HTTP microservices. It delivers real-time traffic analysis, automated playbooks, FinOps cost optimization, z-score anomaly detection, and synthetic uptime tracking in a single visual dashboard.
+**PingsNest** is an open-source, self-hosted HTTP/HTTPS uptime monitoring platform built with React 19, Express, PostgreSQL, Redis, and WebSockets. It tracks endpoint availability, latency, SSL certificate expiry, synthetic assertions, incidents, SLA rollups, public status pages, and multi-channel alerting in a single dashboard.
 
 </div>
 
 ---
 
-## 🌟 Key Features
+## Key Features
 
-### 🚀 AWS API Gateway Monitoring
-- **Real-Time Traffic & Latency Tracking**: Monitor REST and HTTP API Gateways with sub-second WebSocket updates.
-- **Route & Integration Breakdown**: Drill down into individual routes, HTTP methods, integration target latencies, and status code distributions.
-- **Live CloudWatch Log Stream**: Stream, filter, and inspect CloudWatch log events with integrated X-Ray trace correlation.
-- **SLO & Error Budget Tracking**: Define Service Level Objectives (SLOs), track burn rates, and export official SLA compliance PDF reports.
+### URL & Endpoint Monitoring
+- **HTTP/HTTPS Uptime & Multi-Step Synthetics**: Probe single endpoints or chained multi-step scenarios with variable extraction (`{{token}}`), custom methods/headers/bodies, retries, and timeouts.
+- **Synthetic Assertions**: Validate HTTP status codes (including ignored codes), response headers, JSON paths (prototype-safe), and guarded regex body matches.
+- **SSL/TLS Certificate Tracking**: Inspect certificate expiry dates and issuers with 24-hour caching.
+- **Incidents, Maintenance Windows & RCA**: Automatic outage/recovery lifecycle tracking, one-time & recurring UTC maintenance windows, and generated root-cause analysis reports.
+- **SLA Rollups & Exports**: Daily/monthly SLA aggregation jobs and compliance reporting.
 
-### ⚡ AWS Lambda Serverless Fleet Engine
-- **Cold-Start & Performance Diagnostics**: Auto-detect cold-start penalties, duration spikes, and memory saturation across your function catalog.
-- **One-Click Auto-Remediation**: Dynamically scale provisioned concurrency, optimize function memory allocations, or execute version rollbacks directly from the UI.
-- **Security & Compliance Audit**: Scan Lambda functions for outdated runtimes, missing IAM restrictions, and unencrypted environment variables.
-- **Live Trigger Visualizer**: Monitor active event sources (API Gateway, S3, SQS, SNS, EventBridge) triggering your functions.
+### Public Status Portal
+- **Branded Status Page**: Customize title, notice, logo, support email, and visible targets (`/public-status`, `/status`, or `?public=true`).
+- **Dynamic SVG Badges & RSS Feed**: Expose per-target/overall SVG status badges (`/api/status/badge/:id.svg`) and RSS 2.0 incident feeds (`/public-status/rss.xml`), strictly scoped to publicly visible targets.
 
-### 🌐 Global Synthetic Endpoint & Uptime Monitor
-- **Multi-Region Synthetic Pings**: Monitor HTTP/HTTPS target availability, response latency, and SSL certificate expiration.
-- **Assertion Engine**: Assert HTTP status codes, maximum response times, header matches, and JSON path payload payloads.
-- **Public Status Portal & Badges**: Expose public status pages and dynamic SVG status badges (`/api/badge/:id.svg`) for public trust.
+### Multi-Channel Alerting
+- **Notification Channels**: Route outage, recovery, and SSL expiry alerts via **SMTP** (works with AWS SES SMTP, Gmail, Office365, SendGrid, Resend), **Slack**, **Microsoft Teams** (Adaptive Card v1.4), **PagerDuty** (Events API v2), and **Custom HTTP webhooks**.
+- **Delivery History**: Inspect live delivery status (`Delivered` / `Failed`) and errors inside `Alert management → Dispatch history`.
 
-### 📊 Service Mesh Topology & Custom Visual Dashboards
-- **Interactive Service Topology Mesh**: Visualize complex API Gateway → Lambda → Downstream service dependency graphs.
-- **Custom Drag-and-Drop Dashboards**: Build tailored observability views with metric cards, time-series charts, and distribution donuts.
-
-### 💰 FinOps & ML Statistical Anomaly Detection
-- **AWS FinOps Cost Analyzer**: Estimate API Gateway request costs and receive actionable rightsizing recommendations.
-- **Statistical Anomaly Engine**: Detect latency and error rate anomalies using rolling Z-Score calculation algorithms.
-
-### 🛡️ Enterprise-Grade Security & Standards
-- **OpenTelemetry (OTLP) Ingestion**: Native `/v1/traces` and `/v1/metrics` endpoints for OpenTelemetry collector integration.
-- **Prometheus Metrics Exporter**: Scrapable `/metrics` endpoint for Grafana / Prometheus integration.
-- **RBAC & Authentication**: JWT authentication with mandatory first-login password rotation and granular role-based permissions (Admin, Operator, Viewer).
+### Security & Administration
+- **Authentication & RBAC**: Per-user salted `scrypt` password hashing (with optional legacy SHA-256 auto-migration), server-side session tokens, mandatory first-login password change, session revocation on password change/reset/deletion, and role-based access (`admin`, `operator`, `viewer`).
+- **Secret Protection**: AES-256-GCM encryption at rest for stored SMTP passwords; masked (`••••••••`) in API responses and preserved when omitted on update.
+- **SSRF & Outbound Protections**: `safeFetch()` blocks non-HTTP(S) schemes, embedded credentials, localhost/internal hosts, private/loopback/link-local IPs (including cloud metadata `169.254.169.254`), validates redirect hops manually, sanitizes custom headers, and caps response reads at 1 MB.
+- **Hardening Defaults**: Login brute-force rate limiting with timing-safe unknown-user handling, authenticated WebSocket push (`/ws`), restricted CORS (`CORS_ALLOWED_ORIGINS`), tightened CSP & security headers, `2 MB` JSON body limit, and Prometheus metrics (`/metrics`).
 
 ---
 
-## 🏗️ Architecture Overview
+## Architecture Overview
 
-```
-                      ┌─────────────────────────────────────────┐
-   CloudWatch / AWS ─►│                                         │
-   OTLP Telemetry   ─►│  PingsNest Express Engine (Port 3001)   │──► TimescaleDB / PostgreSQL
-   Synthetic Pings  ─►│  server/index.ts (Node.js + TS)         │──► Redis (Caching)
-   Webhooks Ingest  ─►│                                         │──► Kafka (Log Stream Bus)
-                      └────────────────────┬────────────────────┘
-                                           │ WebSocket / REST
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │    PingsNest React 19 Frontend          │
-                      │    (Vite + Tailwind CSS + Lucide)       │
-                      └─────────────────────────────────────────┘
+```text
+Synthetic Pings / Alert Rules
+            │
+            ▼
+┌──────────────────────────────────────────┐
+│  PingsNest Express Server (Port 3001)    │──► PostgreSQL 16
+│  server/index.ts (Node.js + TypeScript)  │──► Redis (Cache & WS Pub/Sub)
+└────────────────────┬─────────────────────┘
+                     │ REST / Authenticated WebSocket (/ws)
+                     ▼
+┌──────────────────────────────────────────┐
+│  PingsNest React 19 Frontend             │
+│  (Vite 8 + TypeScript + Lucide Icons)    │
+└──────────────────────────────────────────┘
 ```
 
-For full technical specifications, database schemas, and API documentation, inspect [`TECHNICAL_ARCHITECTURE.md`](./TECHNICAL_ARCHITECTURE.md).
+### Active UI Modules (`src/components/`)
+- `UrlMonitor.tsx` — Endpoint checks, synthetics, SSL, incidents, history, maintenance windows
+- `StatusPortal.tsx` & `PublicStatusPage.tsx` — Internal status portal management & public status view
+- `Settings.tsx` — Alert rules, notification channels (AWS SES, SMTP, webhooks), templates, history, and themes
+- `UserManagement.tsx` — Admin user provisioning, RBAC roles, and password resets
+- `SystemHealth.tsx` — Live PostgreSQL, Redis, WebSocket, memory, and uptime diagnostics
+- `WelcomePage.tsx` — First-visit landing screen
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 - **Node.js** >= 20.0.0
 - **npm** >= 10.0.0
+- **PostgreSQL / TimescaleDB** (required)
+- *(Optional)* **Redis** (caching & multi-pod WebSocket fanout)
 - *(Optional)* **Docker & Docker Compose**
 
-### Local Development (Direct Run)
+### 1. Configure Environment Variables
 
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/PingsNest/PingsNest.git
-   cd PingsNest
-   ```
+Copy `.env.example` to `.env` and fill in strong, unique values (no credentials are hardcoded in source):
 
-2. **Install Dependencies**:
-   ```bash
-   npm install
-   ```
+```bash
+cp .env.example .env
+```
 
-3. **Start Application**:
-   ```bash
-   npm run dev
-   ```
-   - **Frontend Dashboard**: `http://localhost:5173`
-   - **Backend API**: `http://localhost:3001`
-   - **Default Login**: `admin` / `admin`
+Generate a 64-hex-char `ENCRYPTION_SECRET`:
 
-> **Zero-Config Setup**: PingsNest works out-of-the-box with built-in default fallbacks for local database, cache, and server configuration. AWS credentials and account connection profiles can be added directly inside the UI (**Settings -> AWS Scope**).
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+> `.env` is already excluded in `.gitignore`. Never commit real secrets.
+
+### 2. Local Development
+
+```bash
+npm install
+```
+
+Load your environment variables from `.env` (for example via your shell or `node --env-file=.env` in Node 20+), then run:
+
+```bash
+npm run dev
+```
+
+- **Frontend**: `http://localhost:5173`
+- **Backend API**: `http://localhost:3001`
+- **Health Check**: `http://localhost:3001/health`
+- **Initial Admin Login**: Uses `INITIAL_ADMIN_USER` (default `admin`) and `INITIAL_ADMIN_PASSWORD`. If `INITIAL_ADMIN_PASSWORD` is left blank on first boot, a random one-time password is generated and printed once to stdout (`mustChangePassword=true`).
+
+### 3. Production Build
+
+```bash
+npm run build:all
+NODE_ENV=production node --env-file=.env dist-server/server/index.js
+```
 
 ---
 
-## 🐳 Docker Deployment
+## Docker Compose Deployment
 
-To launch PingsNest with full persistent storage, Redis caching, Kafka event streaming, and static marketing/portfolio website container:
+Make sure `.env` is populated (Docker Compose requires `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `ENCRYPTION_SECRET`):
 
 ```bash
-# Build and launch complete container stack
 docker compose up -d --build
-
-# View real-time container logs
 docker compose logs -f
 ```
 
-### Container Endpoints
-- **PingsNest Control Plane App**: `http://localhost:3001`
-- **Default Login Credentials**: `admin` / `admin`
+- **Control Plane**: `http://localhost:3001` (or your configured `PORT`)
+- **Public Status Page**: `http://localhost:3001/public-status`
 
 ---
 
-## ⚙️ Configuration & Hardcoded Defaults
+## Environment Variables
 
-PingsNest includes pre-configured defaults in the application engine. All options are optional and can be overridden via environment variables if desired:
+See [`.env.example`](./.env.example) for the complete template.
 
-| Parameter | Built-in Default | Description |
-| :--- | :--- | :--- |
-| `PORT` | `3001` | Express server HTTP port |
-| `DATABASE_URL` | `postgres://nova:nova_secret@localhost:5432/nova_monitor` | PostgreSQL / TimescaleDB connection URL |
-| `REDIS_URL` | `redis://localhost:6379` | Redis cache connection string |
-| `KAFKA_BROKERS` | `""` *(Disabled / Direct SQL fallback)* | Kafka broker list |
-| `AWS_REGION` | `us-east-1` | Default AWS region |
-| `JWT_SECRET` | `nova_jwt_secret_2026` | Default JWT authentication secret |
+| Variable | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `NODE_ENV` | No | `development` | Set to `production` to enable HSTS and strict secret checks |
+| `PORT` | No | `3001` | Express HTTP server port |
+| `DATABASE_URL` | **Yes** | — | PostgreSQL / TimescaleDB connection URI |
+| `POSTGRES_DB` | Compose | — | Database name for `postgres` container |
+| `POSTGRES_USER` | Compose | — | Database username for `postgres` container |
+| `POSTGRES_PASSWORD` | Compose | — | Database password for `postgres` container |
+| `ENCRYPTION_SECRET` | **Prod** | Ephemeral (dev) | Secret used with `scrypt` to derive the AES-256-GCM key for stored SES/SMTP secrets |
+| `ENCRYPTION_SALT` | No | Built-in salt | Optional custom salt for encryption key derivation |
+| `INITIAL_ADMIN_USER` | No | `admin` | Bootstrap admin username when no admin exists |
+| `INITIAL_ADMIN_PASSWORD` | No | Random (logged once) | Bootstrap admin password (`mustChangePassword=true`) |
+| `LEGACY_AUTH_SALT` | No | `""` | Set only if migrating pre-existing legacy SHA-256 password hashes |
+| `REDIS_URL` | No | `redis://localhost:6379` | Redis URL for caching & WebSocket Pub/Sub |
+| `CORS_ALLOWED_ORIGINS` | No | Localhost dev origins | Comma-separated allowed CORS origins |
+| `PUBLIC_BASE_URL` | No | Request host (sanitized) | Canonical base URL used in RSS feeds & status links |
+| `TRUST_PROXY` | No | `false` | Set `true` behind a trusted reverse proxy |
+| `ALLOW_PRIVATE_MONITOR_URLS` | No | `false` | Keep `false` to block SSRF to loopback/private/metadata IPs |
+| `SMTP_ALLOW_INSECURE_TLS` | No | `false` | Keep `false` to enforce TLS certificate verification on SMTP |
 
 ---
 
-## 🤝 Contributing
+## NPM Scripts
 
-Contributions are welcome! Please check out our open issues or submit a Pull Request.
+| Script | Description |
+| :--- | :--- |
+| `npm run dev` | Run Vite dev server and Express backend (`tsx watch`) concurrently |
+| `npm run build` | Type-check and build the React frontend (`dist/`) |
+| `npm run build:server` | Compile the Express backend (`dist-server/`) |
+| `npm run build:all` | Build both frontend and backend |
+| `npm start` | Start compiled backend (`dist-server/server/index.js`) |
+| `npm run lint` | Run `oxlint` |
+
+---
+
+## Contributing
 
 1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+2. Create a feature branch (`git checkout -b feature/your-feature`)
+3. Commit your changes
+4. Push to your branch and open a Pull Request
 
 ---
 
-## 📄 License
+## License
 
 Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for details.
-
----
-
-<div align="center">
-  <sub>Built with ❤️ by the PingsNest Open Source Team</sub>
-</div>

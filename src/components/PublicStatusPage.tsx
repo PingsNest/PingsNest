@@ -128,7 +128,7 @@ export const PublicStatusPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <img src={logoUrl || "/logo.png"} alt="PingsNest" style={{ height: 48, width: 'auto', maxWidth: 220, objectFit: 'contain' }} />
             <div>
-              <h1 style={{ fontSize: 22, fontWeight: 900, color: 'var(--text-primary)', margin: 0, letterSpacing: '-0.02em' }}>
+              <h1 style={{ fontSize: 20, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                 {pageTitle}
               </h1>
               <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
@@ -195,14 +195,13 @@ export const PublicStatusPage: React.FC = () => {
 
         {/* Main Status Hero Banner */}
         <div style={{
-          padding: '28px 32px',
-          borderRadius: 16,
-          backgroundColor: isAllUp ? 'rgba(16, 185, 129, 0.08)' : isPartial ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)',
-          border: `1px solid ${isAllUp ? 'rgba(16, 185, 129, 0.3)' : isPartial ? 'rgba(245, 158, 11, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+          padding: '20px 24px',
+          borderRadius: 12,
+          backgroundColor: isAllUp ? 'rgba(34, 197, 94, 0.06)' : isPartial ? 'rgba(234, 179, 8, 0.06)' : 'rgba(239, 68, 68, 0.06)',
+          border: `1px solid ${isAllUp ? 'rgba(34, 197, 94, 0.25)' : isPartial ? 'rgba(234, 179, 8, 0.25)' : 'rgba(239, 68, 68, 0.25)'}`,
           display: 'flex',
           alignItems: 'center',
-          gap: 20,
-          boxShadow: isAllUp ? '0 8px 30px rgba(16, 185, 129, 0.1)' : '0 8px 30px rgba(239, 68, 68, 0.1)'
+          gap: 16
         }}>
           <div style={{
             padding: 14, borderRadius: '50%',
@@ -212,7 +211,7 @@ export const PublicStatusPage: React.FC = () => {
             {isAllUp ? <CheckCircle size={36} color="#34d399" /> : <AlertTriangle size={36} color="#f87171" />}
           </div>
           <div>
-            <h2 style={{ fontSize: 20, fontWeight: 900, color: isAllUp ? '#34d399' : '#f87171', margin: 0 }}>
+            <h2 style={{ fontSize: 18, fontWeight: 600, color: isAllUp ? 'var(--color-success)' : 'var(--color-error)', margin: 0 }}>
               {isAllUp ? 'All Systems Operational' : isPartial ? 'Partial System Degradation' : 'Active System Outage'}
             </h2>
             <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 0 }}>
@@ -223,16 +222,22 @@ export const PublicStatusPage: React.FC = () => {
 
         {/* Component Services List */}
         <div className="glass-panel" style={{ padding: 24, borderRadius: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main, rgba(255,255,255,0.08))', paddingBottom: 12 }}>
-            <h3 style={{ fontSize: 14, fontWeight: 800, color: 'var(--text-primary)', margin: 0, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              MONITORED COMPONENT SERVICES
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main)', paddingBottom: 12 }}>
+            <h3 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
+              Component services
             </h3>
-            <span style={{ fontSize: 11, color: '#34d399', fontWeight: 700 }}>99.98% SLA Uptime</span>
+            {(() => {
+              const allPings = targets.flatMap(t => t.recentPings || []);
+              if (allPings.length === 0) return <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>No checks yet</span>;
+              const up = allPings.filter(p => p.isUp).length;
+              const pct = ((up / allPings.length) * 100).toFixed(2);
+              return <span className="tabular-nums" style={{ fontSize: 12, color: 'var(--color-success)', fontWeight: 500, fontFamily: 'var(--font-mono)' }}>{pct}% uptime ({allPings.length} checks)</span>;
+            })()}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {targets.length === 0 ? (
-              <div style={{ padding: '32px 20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13, background: 'rgba(255,255,255,0.02)', borderRadius: 10, border: '1px dashed var(--border-main, rgba(255,255,255,0.08))' }}>
+              <div style={{ padding: '32px 20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13, background: 'var(--bg-input)', borderRadius: 8, border: '1px dashed var(--border-main)' }}>
                 No monitored component services are currently configured for public display.
               </div>
             ) : targets.map(t => {
@@ -321,7 +326,7 @@ export const PublicStatusPage: React.FC = () => {
 
               {incidents.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: '#34d399', fontSize: 13, fontWeight: 600 }}>
-                  ✓ 100% SLA Uptime — No major outages recorded in the last 90 days.
+                  No major outages recorded in the last 90 days.
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -342,7 +347,7 @@ export const PublicStatusPage: React.FC = () => {
                         <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 4, lineHeight: 1.4 }}>
                           Automated anomaly detection logged HTTP {inc.statusCode || 500} response spikes. Automatically recovered in {inc.durationSec || 120} seconds.
                         </p>
-                        <span style={{ fontSize: 10, fontWeight: 800, color: '#34d399' }}>✓ RESOLVED</span>
+                        <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--color-success)' }}>Resolved</span>
                       </div>
                     </div>
                   ))}
@@ -395,7 +400,7 @@ export const PublicStatusPage: React.FC = () => {
 
         {/* Footer */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 11, color: 'var(--text-muted)', paddingTop: 12 }}>
-          <span>Powered by PingsNest Uptime & API Gateway Monitor</span>
+          <span>Powered by PingsNest URL Monitor</span>
           {supportEmail && (
             <a href={`mailto:${supportEmail}`} style={{ color: 'var(--color-primary, #00f2fe)', textDecoration: 'none' }}>
               Support Contact: {supportEmail}

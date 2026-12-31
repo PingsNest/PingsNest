@@ -200,7 +200,7 @@ export const StatusPortal: React.FC = () => {
       {/* Top Banner */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h2 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <h2 style={{ fontSize: '22px', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '10px' }}>
             <ShieldCheck size={24} color="var(--color-primary)" /> System Operational Status Portal
           </h2>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -239,7 +239,7 @@ export const StatusPortal: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Globe size={20} color="var(--color-primary)" />
             <div>
-              <h3 style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+              <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                 Public Status Page (Unauthenticated Access)
               </h3>
               <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
@@ -272,7 +272,7 @@ export const StatusPortal: React.FC = () => {
             style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '8px 16px' }}
           >
             {copiedPublicUrl ? <CheckCheck size={14} color="#34d399" /> : <Copy size={14} />}
-            {copiedPublicUrl ? 'Copied Link!' : 'Copy Public Link'}
+            {copiedPublicUrl ? 'Copied link' : 'Copy public link'}
           </button>
           <a
             href="/public-status"
@@ -293,7 +293,7 @@ export const StatusPortal: React.FC = () => {
           }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
               <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                <label style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
                   Public Page Header Title:
                 </label>
                 <input
@@ -306,7 +306,7 @@ export const StatusPortal: React.FC = () => {
                 />
               </div>
               <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                <label style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
                   Public Announcement Notice (Optional):
                 </label>
                 <input
@@ -319,7 +319,7 @@ export const StatusPortal: React.FC = () => {
                 />
               </div>
               <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                <label style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
                   Custom Company Logo URL (Optional):
                 </label>
                 <input
@@ -332,7 +332,7 @@ export const StatusPortal: React.FC = () => {
                 />
               </div>
               <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                <label style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
                   Support Contact Email (Optional):
                 </label>
                 <input
@@ -346,13 +346,13 @@ export const StatusPortal: React.FC = () => {
               </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  <label style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)' }}>
                     Public Domain / Base URL:
                   </label>
                   <button
                     type="button"
                     onClick={() => setPublicBaseUrl(window.location.origin)}
-                    style={{ background: 'none', border: 'none', color: 'var(--color-primary)', fontSize: 10, cursor: 'pointer', padding: 0 }}
+                    style={{ background: 'none', border: 'none', color: 'var(--color-primary)', fontSize: 11, cursor: 'pointer', padding: 0 }}
                   >
                     Reset Origin
                   </button>
@@ -381,7 +381,7 @@ export const StatusPortal: React.FC = () => {
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div>
-                  <h4 style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <h4 style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Server size={14} color="var(--color-primary)" /> Server & Service Visibility on Public Page
                   </h4>
                   <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
@@ -400,13 +400,13 @@ export const StatusPortal: React.FC = () => {
                     style={{
                       padding: '4px 10px',
                       fontSize: 11,
-                      fontWeight: 700,
+                      fontWeight: 500,
                       borderRadius: 6,
                       border: 'none',
                       cursor: 'pointer',
                       background: visibilityMode === 'all' ? 'var(--color-primary)' : 'transparent',
                       color: visibilityMode === 'all' ? '#000' : 'var(--text-secondary)',
-                      transition: 'all 0.15s ease'
+                      transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                     }}
                   >
                     Show All Servers ({targets.length})
@@ -422,13 +422,13 @@ export const StatusPortal: React.FC = () => {
                     style={{
                       padding: '4px 10px',
                       fontSize: 11,
-                      fontWeight: 700,
+                      fontWeight: 500,
                       borderRadius: 6,
                       border: 'none',
                       cursor: 'pointer',
                       background: visibilityMode === 'custom' ? 'var(--color-primary)' : 'transparent',
                       color: visibilityMode === 'custom' ? '#000' : 'var(--text-secondary)',
-                      transition: 'all 0.15s ease'
+                      transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                     }}
                   >
                     Select Specific ({visibilityMode === 'custom' && Array.isArray(visibleTargetIds) ? visibleTargetIds.length : targets.length}/{targets.length})
@@ -455,7 +455,7 @@ export const StatusPortal: React.FC = () => {
                         type="button"
                         onClick={handleSelectAllTargets}
                         className="btn btn-secondary"
-                        style={{ fontSize: 10, padding: '4px 8px' }}
+                        style={{ fontSize: 11, padding: '4px 8px' }}
                       >
                         Select All
                       </button>
@@ -463,7 +463,7 @@ export const StatusPortal: React.FC = () => {
                         type="button"
                         onClick={handleDeselectAllTargets}
                         className="btn btn-secondary"
-                        style={{ fontSize: 10, padding: '4px 8px' }}
+                        style={{ fontSize: 11, padding: '4px 8px' }}
                       >
                         Deselect All
                       </button>
@@ -501,7 +501,7 @@ export const StatusPortal: React.FC = () => {
                             cursor: 'pointer',
                             backgroundColor: isSelected ? 'rgba(0, 242, 254, 0.08)' : 'rgba(255,255,255,0.02)',
                             border: `1px solid ${isSelected ? 'rgba(0, 242, 254, 0.25)' : 'rgba(255,255,255,0.04)'}`,
-                            transition: 'all 0.15s ease'
+                            transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -512,20 +512,20 @@ export const StatusPortal: React.FC = () => {
                               style={{ cursor: 'pointer' }}
                             />
                             <div>
-                              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <span>{t.name}</span>
-                                <span style={{ fontSize: 9, padding: '1px 5px', borderRadius: 4, background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)' }}>
+                                <span style={{ fontSize: 11, padding: '1px 5px', borderRadius: 4, background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)' }}>
                                   {t.method}
                                 </span>
                               </div>
-                              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{t.url}</span>
+                              <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{t.url}</span>
                             </div>
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <span style={{
-                              fontSize: 10,
-                              fontWeight: 700,
+                              fontSize: 11,
+                              fontWeight: 500,
                               padding: '2px 6px',
                               borderRadius: 4,
                               backgroundColor: t.isUp !== false ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
@@ -534,11 +534,11 @@ export const StatusPortal: React.FC = () => {
                               {t.isUp !== false ? 'UP' : 'DOWN'}
                             </span>
                             <span style={{
-                              fontSize: 10,
+                              fontSize: 11,
                               fontWeight: 600,
                               color: isSelected ? 'var(--color-primary)' : 'var(--text-muted)'
                             }}>
-                              {isSelected ? '✓ Public' : '✕ Hidden'}
+                              {isSelected ? 'Public' : 'Hidden'}
                             </span>
                           </div>
                         </div>
@@ -558,8 +558,8 @@ export const StatusPortal: React.FC = () => {
                 Save Customizations
               </button>
               {savedSettingsMsg && (
-                <span style={{ fontSize: 11, color: '#34d399', fontWeight: 700 }}>
-                  ✓ Saved to Public Status Page!
+                <span style={{ fontSize: 11, color: '#34d399', fontWeight: 500 }}>
+                  Saved to public status page
                 </span>
               )}
             </div>
@@ -584,7 +584,7 @@ export const StatusPortal: React.FC = () => {
           {isAllUp ? <CheckCircle size={32} color="var(--color-success)" /> : <AlertTriangle size={32} color="var(--color-error)" />}
         </div>
         <div>
-          <h3 style={{ fontSize: '20px', fontWeight: 800, color: isAllUp ? 'var(--color-success)' : 'var(--color-error)' }}>
+          <h3 style={{ fontSize: '20px', fontWeight: 600, color: isAllUp ? 'var(--color-success)' : 'var(--color-error)' }}>
             {isAllUp ? 'All Systems & Monitored APIs Operational' : isPartial ? 'Partial Performance Degradation Detected' : 'Major System Outage Active'}
           </h3>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
@@ -597,7 +597,7 @@ export const StatusPortal: React.FC = () => {
       <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main)', paddingBottom: '12px', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h4 style={{ fontSize: '15px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+            <h4 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
               Monitored Component Services & Endpoints
             </h4>
             <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -608,7 +608,7 @@ export const StatusPortal: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{
               fontSize: '11px',
-              fontWeight: 700,
+              fontWeight: 500,
               padding: '3px 10px',
               borderRadius: 6,
               backgroundColor: 'rgba(0, 242, 254, 0.08)',
@@ -661,10 +661,10 @@ export const StatusPortal: React.FC = () => {
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ fontSize: '14px', fontWeight: 500, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span>{t.name}</span>
                     {t.method && (
-                      <span style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)' }}>
+                      <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)' }}>
                         {t.method}
                       </span>
                     )}
@@ -708,15 +708,15 @@ export const StatusPortal: React.FC = () => {
                       display: 'flex',
                       alignItems: 'center',
                       gap: 4,
-                      fontSize: 10,
-                      fontWeight: 700,
+                      fontSize: 11,
+                      fontWeight: 500,
                       padding: '3px 8px',
                       borderRadius: 6,
                       cursor: 'pointer',
                       border: `1px solid ${isPublic ? 'rgba(0, 242, 254, 0.3)' : 'rgba(255, 255, 255, 0.1)'}`,
                       background: isPublic ? 'rgba(0, 242, 254, 0.1)' : 'rgba(255, 255, 255, 0.04)',
                       color: isPublic ? 'var(--color-primary)' : 'var(--text-muted)',
-                      transition: 'all 0.15s ease'
+                      transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                     }}
                   >
                     {isPublic ? <Eye size={11} /> : <EyeOff size={11} />}
@@ -727,7 +727,7 @@ export const StatusPortal: React.FC = () => {
                     padding: '4px 10px', 
                     borderRadius: '6px', 
                     fontSize: '11px', 
-                    fontWeight: 700,
+                    fontWeight: 500,
                     backgroundColor: isUp ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
                     color: isUp ? 'var(--color-success)' : 'var(--color-error)'
                   }}>
@@ -748,7 +748,7 @@ export const StatusPortal: React.FC = () => {
           <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main)', paddingBottom: '12px', flexWrap: 'wrap', gap: 10 }}>
               <div>
-                <h4 style={{ fontSize: '15px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                <h4 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                   Past Incident History & Resolution Notes
                 </h4>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -770,7 +770,7 @@ export const StatusPortal: React.FC = () => {
                     </div>
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        <span style={{ fontSize: '14px', fontWeight: 500, color: 'var(--text-primary)' }}>
                           {inc.targetName} — {inc.errorReason}
                         </span>
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -781,14 +781,14 @@ export const StatusPortal: React.FC = () => {
                         Automated incident handler logged a HTTP {inc.statusCode || 500} surge. Resolved in {inc.durationSec || 120} seconds.
                       </p>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
-                        <span style={{ fontSize: '10px', color: 'var(--color-success)', fontWeight: 700 }}>
-                          ✓ RESOLVED
+                        <span style={{ fontSize: '11px', color: 'var(--color-success)', fontWeight: 500 }}>
+                          Resolved
                         </span>
                         <button
                           type="button"
                           onClick={() => handleOpenRca(inc.id)}
                           className="btn btn-secondary"
-                          style={{ padding: '3px 8px', fontSize: '10px', gap: '4px', borderRadius: '4px' }}
+                          style={{ padding: '3px 8px', fontSize: '11px', gap: '4px', borderRadius: '4px' }}
                         >
                           <FileText size={11} color="var(--color-primary)" />
                           {loadingRcaId === inc.id ? 'Generating RCA…' : 'Post-Mortem RCA'}
@@ -846,7 +846,7 @@ export const StatusPortal: React.FC = () => {
 
       {/* RCA Post-Mortem Viewer Modal */}
       {selectedRcaReport && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'none', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
           <div className="glass-panel" style={{ width: '100%', maxWidth: '720px', padding: '24px', borderRadius: '16px', display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '90vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -854,7 +854,7 @@ export const StatusPortal: React.FC = () => {
                   <FileText size={18} color="var(--color-error)" />
                 </div>
                 <div>
-                  <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                  <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                     {selectedRcaReport.title}
                   </h3>
                   <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -862,7 +862,7 @@ export const StatusPortal: React.FC = () => {
                   </span>
                 </div>
               </div>
-              <button onClick={() => setSelectedRcaReport(null)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>✕</button>
+              <button onClick={() => setSelectedRcaReport(null)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>×</button>
             </div>
 
             <div style={{ backgroundColor: 'var(--bg-input)', padding: '16px', borderRadius: '10px', border: '1px solid var(--border-main)', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)' }}>
@@ -897,7 +897,7 @@ export const StatusPortal: React.FC = () => {
       {isBadgeModalOpen && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 99, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
           <div className="glass-panel" style={{ width: '500px', padding: '24px', borderRadius: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)' }}>
               Embeddable SVG Status Badges
             </h3>
             <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
@@ -905,7 +905,7 @@ export const StatusPortal: React.FC = () => {
             </p>
 
             <div style={{ padding: '20px', borderRadius: '10px', backgroundColor: 'var(--bg-input)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px', border: '1px solid var(--border-main)' }}>
-              <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Live Real-Time Vector SVG Preview</span>
+              <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>Live Real-Time Vector SVG Preview</span>
               <img 
                 src={`/api/status/badge/all.svg?t=${Date.now()}`} 
                 alt="Live Status Badge" 
@@ -914,7 +914,7 @@ export const StatusPortal: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)' }}>Badge Endpoint URL:</label>
+              <label style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)' }}>Badge Endpoint URL:</label>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <input 
                   type="text" 
@@ -928,7 +928,7 @@ export const StatusPortal: React.FC = () => {
                   className="btn btn-primary"
                   style={{ fontSize: '12px', whiteSpace: 'nowrap' }}
                 >
-                  {copiedBadgeUrl === 'all' ? 'Copied!' : 'Copy Link'}
+                  {copiedBadgeUrl === 'all' ? 'Copied' : 'Copy link'}
                 </button>
               </div>
             </div>

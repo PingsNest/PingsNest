@@ -1,31 +1,37 @@
 import { useState, useEffect } from 'react';
 import { MonitorProvider, useMonitor } from './context/MonitorContext';
-import { Overview } from './components/Overview';
-import { RoutePerformance } from './components/RoutePerformance';
-import { LiveLogs } from './components/LiveLogs';
 import { Settings } from './components/Settings';
 import { UrlMonitor } from './components/UrlMonitor';
-import { SloManager } from './components/SloManager';
-
 import { StatusPortal } from './components/StatusPortal';
-import { Playbooks } from './components/Playbooks';
 import { PublicStatusPage } from './components/PublicStatusPage';
-import { LambdaMonitor } from './components/LambdaMonitor';
-import type { ViewSubTab } from './components/LambdaMonitor';
-import { TopologyMesh } from './components/TopologyMesh';
-import { CustomDashboard } from './components/CustomDashboard';
 import { WelcomePage } from './components/WelcomePage';
 
-import { LayoutDashboard, Route, Terminal, Settings as SettingsIcon, ShieldAlert, Cpu, Key, Globe, Activity, AlertTriangle, Bell, Server, Target, Palette, Network, ShieldCheck, Zap, Building2, Shield, Layers, Menu, X, ChevronDown, ChevronRight, ChevronLeft, Users, GitFork, Eye, EyeOff } from 'lucide-react';
+import {
+  Settings as SettingsIcon,
+  Key,
+  Globe,
+  Activity,
+  Bell,
+  Server,
+  Palette,
+  ShieldCheck,
+  Menu,
+  X,
+  ChevronDown,
+  ChevronRight,
+  ChevronLeft,
+  Users,
+  GitFork,
+  Eye,
+  EyeOff
+} from 'lucide-react';
 
 import './App.css';
 
-type TabType = 'welcome' | 'overview' | 'dashboard' | 'routes' | 'logs' | 'alerts' | 'slo' | 'system' | 'url-monitor' | 'settings' | 'users' | 'topology' | 'status_portal' | 'playbooks' | 'lambda';
-
+type TabType = 'alerts' | 'system' | 'url-monitor' | 'settings' | 'users' | 'status_portal';
 
 function MainAppShell() {
   const [currentTheme, setCurrentTheme] = useState<string>(() => localStorage.getItem('nova_app_theme') || 'cyberpunk');
-  const [lambdaSubTab, setLambdaSubTab] = useState<ViewSubTab>('overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => localStorage.getItem('nova_sidebar_collapsed') === 'true');
 
@@ -37,8 +43,6 @@ function MainAppShell() {
 
   // Collapsible sidebar accordion sections state
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
-    'api-gateway': true,
-    'lambda': true,
     'url': true,
     'settings': true,
   });
@@ -55,23 +59,7 @@ function MainAppShell() {
     localStorage.setItem('nova_app_theme', currentTheme);
   }, [currentTheme]);
 
-  const {
-    awsConfig,
-    setAwsConfig,
-    availableGateways,
-    selectedGateway,
-    setSelectedGateway,
-    availableStages,
-    loadingStages,
-    fetchAvailableStages,
-    overallStats,
-    wsConnected,
-    accountProfiles,
-    activeProfileId,
-    setActiveProfileId,
-    initSessionForToken
-  } = useMonitor() as any;
-
+  const { wsConnected, urlTargets } = useMonitor();
 
   // Authentication State
   const [token, setToken] = useState<string | null>(localStorage.getItem('nova_auth_token'));
@@ -96,8 +84,8 @@ function MainAppShell() {
 
   const [activeTab, setActiveTabRaw] = useState<TabType>(() => {
     const saved = localStorage.getItem('nova_active_tab') as TabType | null;
-    const validTabs: TabType[] = ['overview','dashboard','routes','logs','alerts','slo','system','url-monitor','settings','users','topology','status_portal','playbooks','lambda'];
-    return saved && validTabs.includes(saved) ? saved : (selectedGateway ? 'overview' : 'url-monitor');
+    const validTabs: TabType[] = ['alerts', 'system', 'url-monitor', 'settings', 'users', 'status_portal'];
+    return saved && validTabs.includes(saved) ? saved : 'url-monitor';
   });
 
   // First-time welcome page — shown once per browser session after first login
@@ -110,11 +98,7 @@ function MainAppShell() {
 
   // Auto-expand parent section if activeTab changes
   useEffect(() => {
-    if (['overview', 'dashboard', 'routes', 'logs', 'slo', 'topology', 'playbooks'].includes(activeTab)) {
-      setOpenSections(prev => prev['api-gateway'] ? prev : { ...prev, 'api-gateway': true });
-    } else if (activeTab === 'lambda') {
-      setOpenSections(prev => prev['lambda'] ? prev : { ...prev, 'lambda': true });
-    } else if (['url-monitor', 'status_portal'].includes(activeTab)) {
+    if (['url-monitor', 'status_portal'].includes(activeTab)) {
       setOpenSections(prev => prev['url'] ? prev : { ...prev, 'url': true });
     } else if (['settings', 'users', 'alerts', 'system'].includes(activeTab)) {
       setOpenSections(prev => prev['settings'] ? prev : { ...prev, 'settings': true });
@@ -179,8 +163,6 @@ function MainAppShell() {
         setNewUsernameInput(data.username);
         setUserRole(data.role || 'viewer');
         setMustChangePassword(!!data.mustChangePassword);
-        // Load shared AWS connections from DB for this user (non-blocking)
-        initSessionForToken(data.token).catch(() => {});
       } else {
         setLoginError(data.error || 'Invalid username or password.');
       }
@@ -269,86 +251,6 @@ function MainAppShell() {
     clearAuthState();
   };
 
-  const renderGatewayRequiredFallback = () => (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: '400px',
-      padding: '40px',
-      textAlign: 'center',
-      border: '1px solid var(--border-main)',
-      borderRadius: '12px',
-      backgroundColor: 'rgba(255, 255, 255, 0.01)',
-      marginTop: '20px'
-    }}>
-      <div style={{
-        padding: '16px',
-        borderRadius: '50%',
-        backgroundColor: 'rgba(255, 153, 0, 0.05)',
-        border: '1px solid rgba(255, 153, 0, 0.2)',
-        marginBottom: '16px'
-      }}>
-        <Key size={32} color="var(--color-aws)" />
-      </div>
-      <h3 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px' }}>
-        AWS Gateway Not Connected
-      </h3>
-      <p style={{ fontSize: '13px', color: 'var(--text-muted)', maxWidth: '400px', marginBottom: '20px', lineHeight: 1.5 }}>
-        To monitor live API Gateway traffic metrics, routes, integration latency, and CloudWatch logs, please configure your AWS credentials.
-      </p>
-      <button
-        onClick={() => setActiveTab('settings')}
-        className="btn btn-primary"
-        style={{ padding: '10px 20px', borderRadius: '8px', fontSize: '13px', fontWeight: 600 }}
-      >
-        Configure AWS Connection Scope
-      </button>
-    </div>
-  );
-
-  const hasAwsConnection = Boolean(activeProfileId || (accountProfiles && accountProfiles.length > 0) || awsConfig?.accessKeyId || selectedGateway);
-
-  const renderLambdaRequiredFallback = () => (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: '400px',
-      padding: '40px',
-      textAlign: 'center',
-      border: '1px solid var(--border-main)',
-      borderRadius: '12px',
-      backgroundColor: 'rgba(255, 255, 255, 0.01)',
-      marginTop: '20px'
-    }}>
-      <div style={{
-        padding: '16px',
-        borderRadius: '50%',
-        backgroundColor: 'rgba(255, 153, 0, 0.05)',
-        border: '1px solid rgba(255, 153, 0, 0.2)',
-        marginBottom: '16px'
-      }}>
-        <Key size={32} color="var(--color-aws)" />
-      </div>
-      <h3 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px' }}>
-        AWS Connection Not Configured
-      </h3>
-      <p style={{ fontSize: '13px', color: 'var(--text-muted)', maxWidth: '400px', marginBottom: '20px', lineHeight: 1.5 }}>
-        To monitor live AWS Lambda functions, performance metrics, and telemetry, please configure your AWS credentials.
-      </p>
-      <button
-        onClick={() => setActiveTab('settings')}
-        className="btn btn-primary"
-        style={{ padding: '10px 20px', borderRadius: '8px', fontSize: '13px', fontWeight: 600 }}
-      >
-        Configure AWS Connection Scope
-      </button>
-    </div>
-  );
-
   // Check if unauthenticated public status page URL is accessed
   const currentPath = window.location.pathname.toLowerCase();
   const currentSearch = window.location.search.toLowerCase();
@@ -358,7 +260,7 @@ function MainAppShell() {
     return <PublicStatusPage />;
   }
 
-  // If not logged in, show Login Screen first!
+  // If not logged in, show Login Screen first
   if (!token) {
     return (
       <div style={{
@@ -373,21 +275,16 @@ function MainAppShell() {
         position: 'relative',
         overflow: 'hidden'
       }}>
-        {/* Glowing background circles for visual depth */}
-        <div style={{ position: 'absolute', width: '400px', height: '400px', borderRadius: '50%', background: 'radial-gradient(circle, rgba(0, 242, 254, 0.05) 0%, transparent 70%)', top: '-100px', right: '-100px', zIndex: 0 }} />
-        <div style={{ position: 'absolute', width: '400px', height: '400px', borderRadius: '50%', background: 'radial-gradient(circle, rgba(255, 153, 0, 0.04) 0%, transparent 70%)', bottom: '-100px', left: '-100px', zIndex: 0 }} />
-
         <form
           onSubmit={handleLoginSubmit}
           className="glass-panel animate-slide-up"
           style={{
             width: '100%',
             maxWidth: '400px',
-            padding: '40px 30px',
+            padding: '32px',
             display: 'flex',
             flexDirection: 'column',
             gap: '24px',
-            boxShadow: '0 20px 40px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.05)',
             borderRadius: '16px',
             border: '1px solid var(--border-main)',
             position: 'relative',
@@ -400,26 +297,23 @@ function MainAppShell() {
               alignSelf: 'center',
               padding: '12px',
               borderRadius: '12px',
-              background: 'rgba(0, 242, 254, 0.05)',
-              border: '1px solid rgba(0, 242, 254, 0.2)',
-              marginBottom: '8px'
+              background: 'var(--bg-panel)',
+              border: '1px solid var(--border-main)',
+              marginBottom: '4px'
             }}>
-              <Activity size={32} color="var(--color-primary)" />
+              <Activity size={24} strokeWidth={1.5} color="var(--text-primary)" />
             </div>
             <h2 style={{
-              fontSize: '24px',
-              fontWeight: 800,
-              background: 'linear-gradient(135deg, #fff 30%, #94a3b8 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              letterSpacing: '-0.5px'
+              fontSize: '20px',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              letterSpacing: '-0.01em'
             }}>
-              PINGSNEST
+              PingsNest
             </h2>
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-              Sign in to manage your API gateway uptime & SLAs
+              Sign in to manage URL uptime monitors and status pages
             </p>
-
           </div>
 
           {loginError && (
@@ -439,8 +333,8 @@ function MainAppShell() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
-                USERNAME
+              <label style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                Username
               </label>
               <input
                 type="text"
@@ -454,8 +348,8 @@ function MainAppShell() {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
-                PASSWORD
+              <label style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                Password
               </label>
               <div style={{ position: 'relative' }}>
                 <input
@@ -488,14 +382,10 @@ function MainAppShell() {
               padding: '12px',
               borderRadius: '8px',
               fontSize: '14px',
-              fontWeight: 700,
+              fontWeight: 500,
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              background: 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)',
-              color: '#060913',
-              border: 'none',
-              boxShadow: '0 4px 15px rgba(0, 242, 254, 0.2)'
+              justifyContent: 'center'
             }}
           >
             {isLoggingIn ? 'Verifying...' : 'Sign In'}
@@ -544,13 +434,12 @@ function MainAppShell() {
             }}>
               <Key size={32} color="#F59E0B" />
             </div>
-            <h2 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)' }}>
-              Mandatory Credentials Security Update
+            <h2 style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text-primary)' }}>
+              Update account credentials
             </h2>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: '1.5' }}>
-              Welcome to PingsNest! Initial or default credentials detected. You must set a custom username and password to secure your account before proceeding.
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)', lineHeight: '1.5' }}>
+              Default credentials detected. Set a new username and password before accessing PingsNest.
             </p>
-
           </div>
 
           {changePassError && (
@@ -607,8 +496,8 @@ function MainAppShell() {
                   {showNewPass ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
-              <div style={{ fontSize: '10px', color: 'var(--text-muted)', lineHeight: '1.4', marginTop: '2px' }}>
-                Requirements: 8–16 characters, 1 uppercase (A-Z), 1 lowercase (a-z), 1 digit (0-9), 1 special symbol (!@#$%^&* etc.).
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: '1.4', marginTop: '4px' }}>
+                8–16 characters, 1 uppercase, 1 lowercase, 1 digit, 1 symbol.
               </div>
             </div>
 
@@ -660,13 +549,16 @@ function MainAppShell() {
     );
   }
 
+  const upTargetsCount = urlTargets.filter(t => t.isUp !== false).length;
+
   // Connected Dashboard workspace
   return (
-    <div className="app-wrapper">      {/* ─── Mobile Top Nav Bar (hidden on desktop) ──────────────────────────── */}
+    <div className="app-wrapper">
+      {/* ─── Mobile Top Nav Bar (hidden on desktop) ──────────────────────────── */}
       <div className="mobile-nav-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <img src="/logo.png" alt="PingsNest" style={{ height: '40px', width: 'auto', maxWidth: '180px', objectFit: 'contain' }} />
-          <span style={{ fontSize: '9px', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', background: 'rgba(255,153,0,0.1)', color: 'var(--color-aws)', border: '1px solid rgba(255,153,0,0.2)' }}>LIVE</span>
+          <img src="/logo.png" alt="PingsNest" style={{ height: '36px', width: 'auto', maxWidth: '160px', objectFit: 'contain' }} />
+          <span style={{ fontSize: '11px', fontWeight: 500, padding: '2px 8px', borderRadius: '6px', background: 'var(--bg-panel)', color: 'var(--text-secondary)', border: '1px solid var(--border-main)' }}>Live</span>
         </div>
         <button
           onClick={() => setMobileSidebarOpen(o => !o)}
@@ -698,183 +590,27 @@ function MainAppShell() {
 
         {/* Brand Logo */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '32px', paddingLeft: '4px', minWidth: 0 }}>
-          <img src="/logo.png" alt="PingsNest" style={{ height: '48px', width: 'auto', maxWidth: '220px', objectFit: 'contain' }} />
-
+          <img src="/logo.png" alt="PingsNest" style={{ height: '40px', width: 'auto', maxWidth: '196px', objectFit: 'contain' }} />
           <span
             className="sidebar-brand-badge"
             style={{
-              fontSize: '9px',
-              fontWeight: 700,
-              padding: '2px 6px',
-              borderRadius: '4px',
-              backgroundColor: 'rgba(255, 153, 0, 0.1)',
-              color: 'var(--color-aws)',
-              border: '1px solid rgba(255, 153, 0, 0.2)'
+              fontSize: '11px',
+              fontWeight: 500,
+              padding: '2px 8px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--bg-panel)',
+              color: 'var(--text-secondary)',
+              border: '1px solid var(--border-main)'
             }}
           >
-            LIVE
+            Live
           </span>
         </div>
 
         {/* Tab Selection Navigation */}
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1, overflowY: 'auto', paddingRight: '2px' }}>
-          
-          {/* Section 1: API Gateway Monitoring */}
-          <div className="nav-section-group">
-            <button
-              type="button"
-              className="nav-section-header"
-              onClick={() => toggleSection('api-gateway')}
-              aria-expanded={openSections['api-gateway']}
-            >
-              <div className="nav-section-title-wrap">
-                <Cpu size={13} color="var(--color-aws)" />
-                <span style={{ color: 'var(--text-secondary)', fontWeight: 800 }}>API GATEWAY MONITORING</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span className="nav-section-badge">7</span>
-                {openSections['api-gateway'] ? (
-                  <ChevronDown size={14} className="nav-section-chevron" />
-                ) : (
-                  <ChevronRight size={14} className="nav-section-chevron" />
-                )}
-              </div>
-            </button>
 
-            {openSections['api-gateway'] && (
-              <div className="nav-section-body animate-fade-in">
-                <button
-                  onClick={() => { setActiveTab('overview'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'overview' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <LayoutDashboard size={18} />
-                  <span className="sidebar-text">Gateway Overview</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('dashboard'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'dashboard' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Palette size={18} color="var(--color-primary)" />
-                  <span className="sidebar-text">My Custom Dashboard</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('routes'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'routes' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Route size={18} />
-                  <span className="sidebar-text">Routes &amp; Integrations</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('logs'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'logs' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Terminal size={18} />
-                  <span className="sidebar-text">Real-Time Logs</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('slo'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'slo' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Target size={18} />
-                  <span className="sidebar-text">SLO &amp; Error Budgets</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('topology'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'topology' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Network size={18} />
-                  <span className="sidebar-text">Topology Mesh</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('playbooks'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'playbooks' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Zap size={18} />
-                  <span className="sidebar-text">Automated Playbooks</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Section 2: Lambda Serverless Monitoring */}
-          <div className="nav-section-group">
-            <button
-              type="button"
-              className="nav-section-header"
-              onClick={() => toggleSection('lambda')}
-              aria-expanded={openSections['lambda']}
-            >
-              <div className="nav-section-title-wrap">
-                <Cpu size={13} color="var(--color-purple)" />
-                <span style={{ color: 'var(--text-secondary)', fontWeight: 800 }}>LAMBDA MONITORING</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span className="nav-section-badge">5</span>
-                {openSections['lambda'] ? (
-                  <ChevronDown size={14} className="nav-section-chevron" />
-                ) : (
-                  <ChevronRight size={14} className="nav-section-chevron" />
-                )}
-              </div>
-            </button>
-
-            {openSections['lambda'] && (
-              <div className="nav-section-body animate-fade-in">
-                <button
-                  onClick={() => { setActiveTab('lambda'); setLambdaSubTab('overview'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'lambda' && lambdaSubTab === 'overview' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Activity size={18} />
-                  <span className="sidebar-text">Serverless Overview</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('lambda'); setLambdaSubTab('table'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'lambda' && lambdaSubTab === 'table' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Layers size={18} />
-                  <span className="sidebar-text">Function Fleet Catalog</span>
-                </button>
-
-                <button
-                  onClick={() => { setActiveTab('lambda'); setLambdaSubTab('live_triggering'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'lambda' && lambdaSubTab === 'live_triggering' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Zap size={18} color="#ff9900" />
-                  <span className="sidebar-text">Live Triggering Lambdas</span>
-                </button>
-
-
-
-                <button
-                  onClick={() => { setActiveTab('lambda'); setLambdaSubTab('security'); setMobileSidebarOpen(false); }}
-                  className={`tab-link ${activeTab === 'lambda' && lambdaSubTab === 'security' ? 'active' : ''}`}
-                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
-                >
-                  <Shield size={18} />
-                  <span className="sidebar-text">Security &amp; Compliance</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Section 3: URL & Endpoint Monitoring */}
+          {/* Section 1: URL & Endpoint Monitoring */}
           <div className="nav-section-group">
             <button
               type="button"
@@ -883,8 +619,7 @@ function MainAppShell() {
               aria-expanded={openSections['url']}
             >
               <div className="nav-section-title-wrap">
-                <Globe size={13} color="var(--color-primary)" />
-                <span style={{ color: 'var(--text-secondary)', fontWeight: 800 }}>URL & ENDPOINT MONITORING</span>
+                <span>Monitoring</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span className="nav-section-badge">2</span>
@@ -919,7 +654,7 @@ function MainAppShell() {
             )}
           </div>
 
-          {/* Section 4: Settings & Administration */}
+          {/* Section 2: Settings & Administration */}
           <div className="nav-section-group">
             <button
               type="button"
@@ -928,8 +663,7 @@ function MainAppShell() {
               aria-expanded={openSections['settings']}
             >
               <div className="nav-section-title-wrap">
-                <SettingsIcon size={13} color="var(--text-muted)" />
-                <span style={{ color: 'var(--text-secondary)', fontWeight: 800 }}>SETTINGS & ADMIN</span>
+                <span>Administration</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span className="nav-section-badge">4</span>
@@ -956,24 +690,24 @@ function MainAppShell() {
                   className={`tab-link ${activeTab === 'users' ? 'active' : ''}`}
                   style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
                 >
-                  <Users size={18} color="#8b5cf6" />
-                  <span className="sidebar-text">User Management &amp; RBAC</span>
+                  <Users size={16} strokeWidth={1.5} />
+                  <span className="sidebar-text">User management</span>
                 </button>
                 <button
                   onClick={() => { setActiveTab('alerts'); setMobileSidebarOpen(false); }}
                   className={`tab-link ${activeTab === 'alerts' ? 'active' : ''}`}
                   style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
                 >
-                  <Bell size={18} color="#3b82f6" />
-                  <span className="sidebar-text">Alert Management</span>
+                  <Bell size={16} strokeWidth={1.5} />
+                  <span className="sidebar-text">Alert management</span>
                 </button>
                 <button
                   onClick={() => { setActiveTab('system'); setMobileSidebarOpen(false); }}
                   className={`tab-link ${activeTab === 'system' ? 'active' : ''}`}
                   style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
                 >
-                  <Server size={18} color="var(--color-primary)" />
-                  <span className="sidebar-text">System Health</span>
+                  <Server size={16} strokeWidth={1.5} />
+                  <span className="sidebar-text">System health</span>
                 </button>
               </div>
             )}
@@ -981,108 +715,78 @@ function MainAppShell() {
 
         </nav>
 
-        {/* Selected Gateway status metadata */}
-        {selectedGateway ? (
-          <div
-            style={{
-              marginTop: 'auto',
-              padding: '14px',
-              borderRadius: '10px',
-              backgroundColor: 'rgba(255, 255, 255, 0.02)',
-              border: '1px solid var(--border-main)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '8px'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span
-                className={wsConnected ? 'pulse-green' : 'pulse-cyan'}
-                style={{
-                  width: '8px',
-                  height: '8px',
-                  borderRadius: '50%',
-                  backgroundColor: wsConnected ? 'var(--color-success)' : 'var(--color-primary)',
-                  boxShadow: wsConnected ? 'var(--glow-success)' : 'var(--glow-cyan)'
-                }}
-              />
-              <span className="sidebar-footer-text" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                {wsConnected ? 'WebSocket Push Active' : 'Telemetry Polling Live'}
-              </span>
-            </div>
-            <div className="sidebar-gateway-meta" style={{ display: 'flex', flexDirection: 'column', gap: '2px', borderTop: '1px solid rgba(255,255,255,0.04)', paddingTop: '6px' }}>
-              <span style={{ fontSize: '9px', color: 'var(--text-muted)' }}>SELECTED GATEWAY</span>
-              <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--color-aws)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {selectedGateway.name}
-              </span>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                Stage: <strong style={{ color: 'var(--text-primary)' }}>{awsConfig.stage}</strong>
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div
-            onClick={() => setActiveTab('settings')}
-            style={{
-              marginTop: 'auto',
-              padding: '14px',
-              borderRadius: '10px',
-              backgroundColor: 'rgba(255, 153, 0, 0.03)',
-              border: '1px solid rgba(255, 153, 0, 0.15)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              cursor: 'pointer'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AlertTriangle size={12} color="var(--color-aws)" />
-              <span className="sidebar-footer-text" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-aws)', whiteSpace: 'nowrap' }}>
-                AWS Offline
-              </span>
-            </div>
-            <span className="sidebar-footer-text" style={{ fontSize: '10px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-              Click to connect AWS credentials.
+        {/* Live URL Monitor Status Footer Card */}
+        <div
+          style={{
+            marginTop: 'auto',
+            padding: '14px',
+            borderRadius: '10px',
+            backgroundColor: 'rgba(255, 255, 255, 0.02)',
+            border: '1px solid var(--border-main)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span
+              style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                backgroundColor: wsConnected ? 'var(--color-success)' : 'var(--color-warning)',
+                flexShrink: 0
+              }}
+            />
+            <span className="sidebar-footer-text" style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+              {wsConnected ? 'Live stream connected' : 'Polling fallback active'}
             </span>
           </div>
-        )}
+          <div className="sidebar-gateway-meta" style={{ display: 'flex', flexDirection: 'column', gap: '2px', borderTop: '1px solid var(--border-main)', paddingTop: '8px' }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Monitored targets</span>
+            <span className="tabular-nums" style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+              {upTargetsCount}/{urlTargets.length} operational
+            </span>
+          </div>
+        </div>
 
         {/* User profile footer */}
-        <div style={{ 
-          marginTop: '12px', 
-          paddingTop: '12px', 
-          borderTop: '1px solid var(--border-main)', 
-          display: 'flex', 
-          alignItems: 'center', 
+        <div style={{
+          marginTop: '12px',
+          paddingTop: '12px',
+          borderTop: '1px solid var(--border-main)',
+          display: 'flex',
+          alignItems: 'center',
           justifyContent: 'space-between',
           fontSize: '11px',
           color: 'var(--text-secondary)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <div style={{
-              width: '20px',
-              height: '20px',
+              width: '24px',
+              height: '24px',
               borderRadius: '50%',
-              background: 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)',
-              color: '#060913',
+              background: 'var(--bg-panel)',
+              border: '1px solid var(--border-main)',
+              color: 'var(--text-primary)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontWeight: 700,
-              fontSize: '10px',
+              fontWeight: 500,
+              fontSize: '11px',
               flexShrink: 0
             }}>
               {(authUsername || 'A').charAt(0).toUpperCase()}
             </div>
-            <span className="sidebar-footer-text sidebar-text" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{authUsername || 'Admin'}</span>
+            <span className="sidebar-footer-text sidebar-text" style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{authUsername || 'Admin'}</span>
           </div>
           <button
             onClick={handleLogout}
-            style={{ background: 'none', border: 'none', color: 'var(--color-error)', cursor: 'pointer', fontWeight: 650, padding: '2px 6px', borderRadius: '4px', transition: 'all 0.15s ease', flexShrink: 0 }}
-            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.08)'}
-            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontWeight: 500, fontSize: '12px', padding: '4px 8px', borderRadius: '6px', transition: 'color 0.15s ease, background-color 0.15s ease', flexShrink: 0 }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--color-error)'; e.currentTarget.style.backgroundColor = 'var(--bg-hover)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
-            <span className="sidebar-footer-text" style={{ whiteSpace: 'nowrap' }}>Sign Out</span>
+            <span className="sidebar-footer-text" style={{ whiteSpace: 'nowrap' }}>Sign out</span>
           </button>
         </div>
       </aside>
@@ -1102,165 +806,26 @@ function MainAppShell() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <h2 style={{ fontSize: '22px', fontWeight: 700, textTransform: 'capitalize', color: 'var(--text-primary)' }}>
-                {activeTab === 'logs' ? 'CloudWatch Logs Stream' : activeTab === 'routes' ? 'Routes & Performance' : activeTab === 'url-monitor' ? 'URL Uptime Monitor' : activeTab === 'lambda' ? 'Lambda Serverless Monitoring' : activeTab}
+                {activeTab === 'url-monitor'
+                  ? 'URL Uptime Monitor'
+                  : activeTab === 'status_portal'
+                  ? 'Status Portal'
+                  : activeTab === 'alerts'
+                  ? 'Alert Management'
+                  : activeTab === 'users'
+                  ? 'User Management & RBAC'
+                  : activeTab === 'system'
+                  ? 'System Health'
+                  : 'Application Settings'}
               </h2>
               <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                {activeTab === 'lambda'
-                  ? 'AWS Lambda Serverless Telemetry Scope'
-                  : ['url-monitor', 'status_portal', 'system'].includes(activeTab)
+                {['url-monitor', 'status_portal', 'system'].includes(activeTab)
                   ? 'Global Synthetic HTTP Uptime & Endpoint Scope'
-                  : ['settings', 'users', 'alerts'].includes(activeTab)
-                  ? 'System Configuration, RBAC & Alert Management Scope'
-                  : selectedGateway
-                  ? `AWS API Gateway live scope: ${selectedGateway.name}`
-                  : 'AWS API Gateway live scope (not connected)'}
+                  : 'System Configuration, RBAC & Alert Management Scope'}
               </p>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-              {selectedGateway && overallStats?.errorRate > 5 && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                    border: '1px solid rgba(239, 68, 68, 0.2)',
-                    borderRadius: '8px',
-                    padding: '6px 12px',
-                    fontSize: '11px',
-                    color: 'var(--color-error)',
-                    fontWeight: 600
-                  }}
-                >
-                  <ShieldAlert size={12} />
-                  High Error Ratio Triggered
-                </div>
-              )}
-
-              {/* Global API Gateway Selector & Stage Switcher (Shown on all API Gateway monitoring tabs incl. overview) */}
-              {/* BUG-13 FIX: 'overview' was missing from this list so the Stage dropdown disappeared on the main Overview tab */}
-              {['overview', 'dashboard', 'routes', 'logs', 'slo', 'topology', 'playbooks'].includes(activeTab) && availableGateways && availableGateways.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
-                  <Server size={14} color="var(--color-primary)" />
-                  <select
-                    value={selectedGateway?.id || ''}
-                    onChange={async (e) => {
-                      const found = availableGateways.find((g: any) => g.id === e.target.value);
-                      if (found) {
-                        const savedDefault = localStorage.getItem(`pingsnest_default_stage_${found.id}`);
-                        setSelectedGateway(found);
-                        setAwsConfig((prev: any) => ({
-                          ...prev,
-                          gatewayId: found.id,
-                          ...(savedDefault ? { stage: savedDefault } : {})
-                        }));
-                        await fetchAvailableStages(found);
-                      }
-                    }}
-                    style={{
-                      backgroundColor: 'rgba(0, 242, 254, 0.08)',
-                      border: '1px solid rgba(0, 242, 254, 0.25)',
-                      borderRadius: '8px',
-                      color: 'var(--color-primary)',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      outline: 'none'
-                    }}
-                    title="Switch Selected API Gateway"
-                  >
-                    {availableGateways.map((g: any) => (
-                      <option key={g.id} value={g.id} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-                        {g.name} ({g.protocol})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Global API Gateway Stage Switcher */}
-              {/* BUG-13 FIX: 'overview' was missing — stage dropdown vanished on Overview, forcing users to visit Logs first */}
-              {['overview', 'dashboard', 'routes', 'logs', 'slo', 'topology', 'playbooks'].includes(activeTab) && selectedGateway && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
-                  <Layers size={14} color="var(--color-success)" />
-                  <select
-                    value={awsConfig.stage || ''}
-                    onChange={(e) => {
-                      const newStage = e.target.value;
-                      setAwsConfig((prev: any) => ({ ...prev, stage: newStage }));
-                      if (selectedGateway?.id) {
-                        localStorage.setItem(`pingsnest_default_stage_${selectedGateway.id}`, newStage);
-                      }
-                    }}
-                    disabled={loadingStages}
-                    style={{
-                      backgroundColor: 'rgba(16, 185, 129, 0.08)',
-                      border: '1px solid rgba(16, 185, 129, 0.25)',
-                      borderRadius: '8px',
-                      color: 'var(--color-success)',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      outline: 'none'
-                    }}
-                    title="Switch Deployed Gateway Stage"
-                  >
-                    {loadingStages ? (
-                      <option value="">Loading real stages...</option>
-                    ) : availableStages && availableStages.length > 0 ? (
-                      <>
-                        {availableStages.map((s: string) => (
-                          <option key={s} value={s} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-                            Stage: {s}
-                          </option>
-                        ))}
-                        {awsConfig.stage && !availableStages.includes(awsConfig.stage) && (
-                          <option key={awsConfig.stage} value={awsConfig.stage} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-                            Stage: {awsConfig.stage}
-                          </option>
-                        )}
-                      </>
-                    ) : (
-                      <option value={awsConfig.stage || ''} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-                        {awsConfig.stage ? `Stage: ${awsConfig.stage}` : 'No Stages Deployed'}
-                      </option>
-                    )}
-                  </select>
-                </div>
-              )}
-
-              {/* Global AWS Account Profile Switcher */}
-              {accountProfiles && accountProfiles.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
-                  <Building2 size={14} color="var(--color-aws)" />
-                  <select
-                    value={activeProfileId || ''}
-                    onChange={(e) => setActiveProfileId(e.target.value)}
-                    style={{
-                      backgroundColor: 'rgba(255, 153, 0, 0.08)',
-                      border: '1px solid rgba(255, 153, 0, 0.25)',
-                      borderRadius: '8px',
-                      color: 'var(--color-aws)',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      outline: 'none'
-                    }}
-                    title="Switch AWS Account Profile"
-                  >
-                    {accountProfiles.map((p: any) => (
-                      <option key={p.id} value={p.id} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
-                        {p.name} ({p.region})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
               {/* Fork & Use on GitHub Link */}
               <a
                 href="https://github.com/PingsNest/PingsNest"
@@ -1270,20 +835,20 @@ function MainAppShell() {
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '4px 10px',
-                  borderRadius: '6px',
-                  backgroundColor: 'rgba(0, 242, 254, 0.08)',
-                  border: '1px solid rgba(0, 242, 254, 0.25)',
-                  color: 'var(--color-primary)',
-                  fontSize: '11px',
-                  fontWeight: 700,
+                  padding: '4px 12px',
+                  borderRadius: '8px',
+                  backgroundColor: 'var(--bg-hover)',
+                  border: '1px solid var(--border-main)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '12px',
+                  fontWeight: 500,
                   textDecoration: 'none',
-                  transition: 'all 0.2s ease'
+                  transition: 'border-color 0.15s ease, color 0.15s ease'
                 }}
-                title="Fork PingsNest on GitHub and use the product"
+                title="View PingsNest on GitHub"
               >
-                <GitFork size={13} color="var(--color-primary)" />
-                <span>Fork on GitHub</span>
+                <GitFork size={14} strokeWidth={1.5} />
+                <span>GitHub</span>
               </a>
 
               {/* Quick Theme Selector Dropdown */}
@@ -1316,46 +881,36 @@ function MainAppShell() {
                   <option value="sapphire">Midnight Sapphire</option>
                 </select>
               </div>
-
-              {awsConfig?.region && (
-                <div style={{ textAlign: 'right', fontSize: '12px' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>Region: </span>
-                  <strong style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>{awsConfig.region}</strong>
-                </div>
-              )}
             </div>
           </div>
         </header>
 
-        {/* Welcome landing page — first-time visitors only (full-screen overlay) */}
+        {/* Welcome landing page — first-time visitors only */}
         {showWelcome && (
           <WelcomePage
             onEnter={(tab) => {
               localStorage.setItem('nova_visited', '1');
               setShowWelcome(false);
-              if (tab) setActiveTab(tab as TabType);
+              const validTabs: TabType[] = ['alerts', 'system', 'url-monitor', 'settings', 'users', 'status_portal'];
+              if (tab && validTabs.includes(tab as TabType)) {
+                setActiveTab(tab as TabType);
+              } else {
+                setActiveTab('url-monitor');
+              }
             }}
           />
         )}
 
         {/* Tab Body Content */}
         {!showWelcome && (
-        <section style={{ flex: 1 }}>
-          {activeTab === 'overview' && (selectedGateway ? <Overview /> : renderGatewayRequiredFallback())}
-          {activeTab === 'dashboard' && <CustomDashboard />}
-          {activeTab === 'routes' && (selectedGateway ? <RoutePerformance /> : renderGatewayRequiredFallback())}
-          {activeTab === 'logs' && (selectedGateway ? <LiveLogs token={token} /> : renderGatewayRequiredFallback())}
-          {activeTab === 'alerts' && <Settings initialSubTab="alerts" userRole={userRole} />}
-          {activeTab === 'slo' && <SloManager apiId={selectedGateway?.id} />}
-          {activeTab === 'topology' && <TopologyMesh />}
-          {activeTab === 'playbooks' && <Playbooks />}
-          {activeTab === 'lambda' && (hasAwsConnection ? <LambdaMonitor activeSubTab={lambdaSubTab} onNavigateTab={(tab) => setActiveTab(tab as any)} /> : renderLambdaRequiredFallback())}
-          {activeTab === 'system' && <Settings initialSubTab="system" userRole={userRole} />}
-          {activeTab === 'url-monitor' && <UrlMonitor token={token} onLogout={handleLogout} />}
-          {activeTab === 'status_portal' && <StatusPortal />}
-          {activeTab === 'settings' && <Settings initialSubTab="aws" userRole={userRole} />}
-          {activeTab === 'users' && <Settings initialSubTab="users" userRole={userRole} />}
-        </section>
+          <section style={{ flex: 1 }}>
+            {activeTab === 'alerts' && <Settings initialSubTab="alerts" userRole={userRole} />}
+            {activeTab === 'system' && <Settings initialSubTab="system" userRole={userRole} />}
+            {activeTab === 'url-monitor' && <UrlMonitor token={token} onLogout={handleLogout} onOpenAlerts={() => setActiveTab('alerts')} />}
+            {activeTab === 'status_portal' && <StatusPortal />}
+            {activeTab === 'settings' && <Settings initialSubTab="themes" userRole={userRole} />}
+            {activeTab === 'users' && <Settings initialSubTab="users" userRole={userRole} />}
+          </section>
         )}
 
       </main>

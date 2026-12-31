@@ -10,11 +10,8 @@ export interface UserAccount {
 }
 
 const ALL_PERMISSIONS = [
-  { id: 'view_metrics', label: 'View Overview Telemetry & Metrics' },
-  { id: 'view_logs', label: 'View Live & Historical Logs' },
   { id: 'manage_urls', label: 'Manage URL Uptime Monitors' },
   { id: 'manage_alerts', label: 'Manage Alert Rules & Webhooks' },
-  { id: 'manage_credentials', label: 'Manage AWS Credentials & Scope' },
   { id: 'manage_users', label: 'Manage User Accounts & Permissions (Admin)' },
 ];
 
@@ -37,7 +34,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
   const [newPassword, setNewPassword] = useState('');
   const [showNewUserPass, setShowNewUserPass] = useState(false);
   const [newRole, setNewRole] = useState<'admin' | 'operator' | 'viewer'>('operator');
-  const [selectedPerms, setSelectedPerms] = useState<string[]>(['view_metrics', 'view_logs', 'manage_urls', 'manage_alerts']);
+  const [selectedPerms, setSelectedPerms] = useState<string[]>(['manage_urls', 'manage_alerts']);
   const [submitting, setSubmitting] = useState(false);
 
   // Password Reset Modal State
@@ -49,7 +46,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
 
   const getToken = () => {
-    return localStorage.getItem('nova_auth_token') || localStorage.getItem('api_gateway_monitor_token') || localStorage.getItem('token') || '';
+    return localStorage.getItem('nova_auth_token') || '';
   };
 
   const fetchAuthInfo = async () => {
@@ -102,9 +99,9 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
     if (role === 'admin') {
       setSelectedPerms(ALL_PERMISSIONS.map(p => p.id));
     } else if (role === 'operator') {
-      setSelectedPerms(['view_metrics', 'view_logs', 'manage_urls', 'manage_alerts']);
+      setSelectedPerms(['manage_urls', 'manage_alerts']);
     } else {
-      setSelectedPerms(['view_metrics', 'view_logs']);
+      setSelectedPerms([]);
     }
   };
 
@@ -286,7 +283,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
 
       {/* Users List Table */}
       <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ fontSize: '15px', fontWeight: 500, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Sliders size={16} color="var(--color-primary)" /> Registered System Accounts ({users.length})
           </div>
@@ -348,7 +345,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
                     <td style={{ padding: '12px' }}>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
                         {permsList.map(p => (
-                          <span key={p} style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '3px', backgroundColor: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-main)', color: 'var(--text-secondary)' }}>
+                          <span key={p} style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '3px', backgroundColor: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-main)', color: 'var(--text-secondary)' }}>
                             {p}
                           </span>
                         ))}
@@ -401,9 +398,9 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
 
       {/* Provision User Modal (Admin Only) */}
       {isAdmin && showCreateModal && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
           <form onSubmit={handleCreateUser} className="glass-panel animate-slide-up" style={{ padding: '24px', width: '100%', maxWidth: '480px', display: 'flex', flexDirection: 'column', gap: '16px', borderRadius: '12px' }}>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <UserPlus size={18} color="var(--color-primary)" /> Provision System Account
               </div>
@@ -445,14 +442,14 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
                   {showNewUserPass ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
               </div>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Must be 8–16 chars with uppercase, lowercase, digit, and special char.</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>8–16 characters with uppercase, lowercase, digit, and special symbol.</span>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <label style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>ROLE PRESET</label>
               <select className="input-field" value={newRole} onChange={e => handleRolePresetChange(e.target.value as any)}>
-                <option value="operator">Operator / DevOps (Alerts, URL Monitors, Telemetry)</option>
-                <option value="viewer">Viewer (Read-Only Telemetry & SLA Reports)</option>
+                <option value="operator">Operator / DevOps (Alerts &amp; URL Monitors)</option>
+                <option value="viewer">Viewer (Read-Only Status &amp; SLA Reports)</option>
                 <option value="admin">System Admin (Full Privileges)</option>
               </select>
             </div>
@@ -488,9 +485,9 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
 
       {/* Password Reset Modal (Admin Only) */}
       {isAdmin && resetTargetUser && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
           <form onSubmit={handleResetPassword} className="glass-panel animate-slide-up" style={{ padding: '24px', width: '100%', maxWidth: '400px', display: 'flex', flexDirection: 'column', gap: '16px', borderRadius: '12px' }}>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-main)', paddingBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Key size={18} color="#F59E0B" /> Reset User Password
               </div>
@@ -524,7 +521,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
                   {showResetPass ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
               </div>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Must be 8–16 chars with uppercase, lowercase, digit, and special char.</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>8–16 characters with uppercase, lowercase, digit, and special symbol.</span>
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
@@ -537,13 +534,13 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
 
       {/* Delete User Confirmation Modal */}
       {deletingUser && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
           <div className="glass-panel animate-slide-up" style={{ padding: '24px', width: '100%', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '16px', borderRadius: '12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: 'rgba(239, 68, 68, 0.1)', color: 'var(--color-error)' }}>
                 <AlertTriangle size={20} />
               </div>
-              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800 }}>Confirm User Access Revocation</h3>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600 }}>Confirm User Access Revocation</h3>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
               Are you sure you want to revoke access and delete account <strong style={{ color: 'var(--text-primary)' }}>"{deletingUser}"</strong>?
@@ -562,8 +559,8 @@ export const UserManagement: React.FC<UserManagementProps> = ({ userRole }) => {
                 onClick={confirmDeleteUser}
                 className="btn"
                 style={{
-                  padding: '8px 18px', borderRadius: '8px', fontSize: '12px', fontWeight: 700,
-                  backgroundColor: 'var(--color-error)', color: '#fff', border: 'none'
+                  padding: '8px 18px', borderRadius: '8px', fontSize: '12px', fontWeight: 500,
+                  backgroundColor: 'var(--color-error)', color: 'var(--bg-base)', border: 'none'
                 }}
               >
                 Revoke Access

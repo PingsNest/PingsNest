@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import crypto from 'crypto';
 import { Redis } from 'ioredis';
+import { query } from './db.js';
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 // Redis Pub/Sub clients for multi-replica horizontal WebSocket fanout
 let pubClient = null;
@@ -10,7 +11,7 @@ try {
     subClient = new Redis(REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, enableOfflineQueue: false });
     pubClient.connect().catch(() => { });
     subClient.connect().then(() => {
-        subClient?.subscribe('ws:fanout:logs', 'ws:fanout:metrics', 'ws:fanout:alert', 'ws:fanout:ping', 'ws:fanout:lambda', (err) => {
+        subClient?.subscribe('ws:fanout:alert', 'ws:fanout:ping', (err) => {
             if (!err)
                 console.log('[WS Redis Pub/Sub] Subscribed to multi-pod fanout channels.');
         });
@@ -29,26 +30,47 @@ catch {
 const clients = new Map();
 // ─── Initialise & attach to existing HTTP server ──────────────────────────────
 export function initWebSocketServer(httpServer) {
-    const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
-    wss.on('connection', (ws) => {
-        const id = crypto.randomUUID();
-        const client = { id, ws };
-        clients.set(id, client);
-        console.log(`[WS] Client connected: ${id} (total: ${clients.size})`);
-        // Send a welcome handshake
-        safeSend(ws, { type: 'connected', clientId: id });
-        ws.on('message', (raw) => {
+    const wss = new WebSocketServer({
+        server: httpServer,
+        path: '/ws',
+        maxPayload: 64 * 1024, // 64 KB frame limit
+    });
+    wss.on('connection', async (ws, req) => {
+        // Authenticate WebSocket connection via Bearer header or ?token= (browser WS API cannot set custom headers)
+        let token = '';
+        const authHeader = req.headers.authorization;
+        if (authHeader?.startsWith('Bearer ')) {
+            token = authHeader.slice(7).trim();
+        }
+        else if (req.url) {
             try {
-                const msg = JSON.parse(raw.toString());
-                // Allow clients to subscribe to a specific gateway/stage
-                if (msg.type === 'subscribe') {
-                    client.apiId = msg.apiId;
-                    client.stage = msg.stage;
-                    safeSend(ws, { type: 'subscribed', apiId: msg.apiId, stage: msg.stage });
-                }
+                const url = new URL(req.url, 'http://localhost');
+                token = (url.searchParams.get('token') || '').trim();
             }
-            catch { /* ignore malformed messages */ }
-        });
+            catch { }
+        }
+        if (!token) {
+            ws.close(4401, 'Unauthorized: missing session token');
+            return;
+        }
+        let username = '';
+        try {
+            const { rows } = await query(`SELECT username FROM sessions WHERE token = $1 AND "expiresAt" > NOW()`, [token]);
+            if (rows.length === 0) {
+                ws.close(4401, 'Unauthorized: invalid or expired session token');
+                return;
+            }
+            username = rows[0].username;
+        }
+        catch {
+            ws.close(1011, 'Authentication check failed');
+            return;
+        }
+        const id = crypto.randomUUID();
+        const client = { id, ws, username };
+        clients.set(id, client);
+        console.log(`[WS] Client connected: ${id} (${username}, total: ${clients.size})`);
+        safeSend(ws, { type: 'connected', clientId: id });
         ws.on('close', () => {
             clients.delete(id);
             console.log(`[WS] Client disconnected: ${id} (total: ${clients.size})`);
@@ -69,32 +91,14 @@ export function initWebSocketServer(httpServer) {
             }
         }
     }, 30_000);
-    console.log('[WS] WebSocket server ready at ws://…/ws');
+    console.log('[WS] WebSocket server ready at ws://…/ws (authenticated)');
     return wss;
 }
 // ─── Local Broadcast Helper ───────────────────────────────────────────────────
 function broadcastLocal(channel, payload) {
     if (clients.size === 0)
         return;
-    if (channel === 'ws:fanout:logs') {
-        const { apiId, stage, logs } = payload;
-        const msg = JSON.stringify({ type: 'logs', apiId, stage, logs });
-        for (const client of clients.values()) {
-            if (!client.apiId || (client.apiId === apiId && client.stage === stage)) {
-                safeSend(client.ws, msg);
-            }
-        }
-    }
-    else if (channel === 'ws:fanout:metrics') {
-        const { apiId, stage, metrics } = payload;
-        const msg = JSON.stringify({ type: 'metrics', apiId, stage, metrics });
-        for (const client of clients.values()) {
-            if (!client.apiId || (client.apiId === apiId && client.stage === stage)) {
-                safeSend(client.ws, msg);
-            }
-        }
-    }
-    else if (channel === 'ws:fanout:alert') {
+    if (channel === 'ws:fanout:alert') {
         const msg = JSON.stringify({ type: 'alert', alert: payload.alert });
         for (const client of clients.values())
             safeSend(client.ws, msg);
@@ -104,42 +108,21 @@ function broadcastLocal(channel, payload) {
         for (const client of clients.values())
             safeSend(client.ws, msg);
     }
-    else if (channel === 'ws:fanout:lambda') {
-        const msg = JSON.stringify({ type: 'lambda_telemetry', telemetry: payload.telemetry });
-        for (const client of clients.values())
-            safeSend(client.ws, msg);
-    }
 }
 function publishToFanout(channel, payload) {
-    // Always send locally first
     broadcastLocal(channel, payload);
-    // Publish to Redis Pub/Sub for other replica pods
     if (pubClient && pubClient.status === 'ready') {
         pubClient.publish(channel, JSON.stringify(payload)).catch(() => { });
     }
 }
 // ─── Exported Broadcast API ───────────────────────────────────────────────────
-/** Broadcast a log batch to all subscribed clients across all pod replicas */
-export function broadcastLogs(apiId, stage, logs) {
-    if (logs.length === 0)
-        return;
-    publishToFanout('ws:fanout:logs', { apiId, stage, logs });
-}
-/** Broadcast a metric snapshot to all clients across all pod replicas */
-export function broadcastMetrics(apiId, stage, metrics) {
-    publishToFanout('ws:fanout:metrics', { apiId, stage, metrics });
-}
-/** Broadcast an alert firing to all clients across all pod replicas */
+/** Broadcast an alert firing to all authenticated clients across all pod replicas */
 export function broadcastAlert(alert) {
     publishToFanout('ws:fanout:alert', { alert });
 }
-/** Broadcast a URL target ping update to all connected clients across all pod replicas */
+/** Broadcast a URL target ping update to all authenticated clients across all pod replicas */
 export function broadcastUrlTargetPing(target) {
     publishToFanout('ws:fanout:ping', { target });
-}
-/** Broadcast live Lambda telemetry metrics to all connected clients */
-export function broadcastLambdaTelemetry(telemetry) {
-    publishToFanout('ws:fanout:lambda', { telemetry });
 }
 export function getClientCount() { return clients.size; }
 function safeSend(ws, data) {

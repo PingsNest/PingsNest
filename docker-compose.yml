@@ -5,23 +5,27 @@ services:
       dockerfile: Dockerfile
     container_name: pingsnest-app
     ports:
-      - "3001:3001"
+      - "${PORT:-3001}:3001"
+    env_file:
+      - .env
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=${NODE_ENV:-production}
       - PORT=3001
       - REDIS_URL=redis://redis:6379
-      - DATABASE_URL=postgres://nova:nova_secret@timescaledb:5432/nova_monitor
-      - KAFKA_BROKERS=kafka:9092
-      - LOG_ROTATION_INTERVAL=30 days
-      - CREDENTIALS_DIR=/app/credentials
-    volumes:
-      - credentials_data:/app/credentials
+      - DATABASE_URL=postgres://${POSTGRES_USER:?POSTGRES_USER must be set in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      - ENCRYPTION_SECRET=${ENCRYPTION_SECRET:?ENCRYPTION_SECRET must be set in .env}
+      - ENCRYPTION_SALT=${ENCRYPTION_SALT:-}
+      - INITIAL_ADMIN_USER=${INITIAL_ADMIN_USER:-admin}
+      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:3001}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - ALLOW_PRIVATE_MONITOR_URLS=${ALLOW_PRIVATE_MONITOR_URLS:-false}
+      - SMTP_ALLOW_INSECURE_TLS=${SMTP_ALLOW_INSECURE_TLS:-false}
     depends_on:
       redis:
         condition: service_healthy
-      timescaledb:
-        condition: service_healthy
-      kafka:
+      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:3001/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1); }).on('error', () => process.exit(1));\""]
@@ -50,19 +54,19 @@ services:
     networks:
       - monitor-net
 
-  timescaledb:
-    image: timescale/timescaledb:latest-pg16
+  postgres:
+    image: postgres:16-alpine
     container_name: pingsnest-db
     environment:
-      POSTGRES_DB: nova_monitor
-      POSTGRES_USER: nova
-      POSTGRES_PASSWORD: nova_secret
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
     ports:
       - "5432:5432"
     volumes:
-      - timescale_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nova -d nova_monitor"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -70,48 +74,10 @@ services:
     networks:
       - monitor-net
 
-  # ── Kafka (KRaft mode — no Zookeeper required) ───────────────────────────────
-  kafka:
-    image: apache/kafka:3.8.1
-    container_name: pingsnest-kafka
-    ports:
-      - "29092:29092"   # external access from host (e.g. local dev tools)
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,PLAINTEXT_HOST://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_LOG_RETENTION_HOURS: 168   # 7-day topic log retention
-      KAFKA_LOG_RETENTION_BYTES: 1073741824  # 1 GiB max per topic
-      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"   # fixed cluster ID for KRaft
-    volumes:
-      - kafka_data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
-    restart: unless-stopped
-    networks:
-      - monitor-net
-
 volumes:
   redis_data:
     driver: local
-  credentials_data:
-    driver: local
-  timescale_data:
-    driver: local
-  kafka_data:
+  postgres_data:
     driver: local
 
 networks:

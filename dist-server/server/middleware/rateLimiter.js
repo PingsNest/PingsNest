@@ -11,7 +11,7 @@ export function rateLimiterMiddleware(options = {}) {
         if (req.path === '/health' || req.path === '/metrics') {
             return next();
         }
-        const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+        const clientIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
         const key = `ratelimit:${req.path.replace(/\//g, '_')}:${clientIp}`;
         try {
             const current = await cacheGet(key);

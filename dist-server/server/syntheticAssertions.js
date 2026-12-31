@@ -3,10 +3,18 @@ import vm from 'node:vm';
  * Checks for known catastrophic backtracking patterns (nested quantifiers).
  */
 export function isSafeRegexPattern(pattern) {
-    // Disallow nested quantifiers such as (a+)+, (a|b+)+, (.*a)*, ([a-z]+)+
+    if (!pattern || pattern.length > 200)
+        return false;
+    // Disallow backreferences (can cause exponential backtracking)
+    if (/\\[1-9]/.test(pattern))
+        return false;
+    // Disallow nested/repeated quantifiers such as (a+)+, (a|b+)+, (.*a)*, ([a-z]+)+
     if (/(\+|\*|\{\d+,\d*?\})\s*(\+|\*|\{\d+,\d*?\})/.test(pattern))
         return false;
     if (/\([^)]*(\+|\*|\{\d+,\d*?\})[^)]*\)\s*(\+|\*|\{\d+,\d*?\})/.test(pattern))
+        return false;
+    // Disallow alternation inside a quantified group (classic (a|aa)+ ReDoS shape)
+    if (/\([^)]*\|[^)]*\)\s*(\+|\*|\{\d+,)/.test(pattern))
         return false;
     return true;
 }
@@ -80,11 +88,16 @@ export function evaluateSyntheticAssertions(statusCode, headers, bodyText, asser
                 passed = headerVal.toLowerCase().includes(rule.expectedValue.toLowerCase());
             }
             else if (rule.type === 'json_path' && parsedJsonBody) {
-                // Simple JSON path resolution e.g. $.status or data.status
+                // Simple JSON path resolution e.g. $.status or data.status (block prototype keys)
+                const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
                 const keyPath = rule.target.replace(/^\$\./, '').split('.');
                 let val = parsedJsonBody;
                 for (const k of keyPath) {
-                    if (val && typeof val === 'object')
+                    if (BLOCKED_KEYS.has(k)) {
+                        val = undefined;
+                        break;
+                    }
+                    if (val && typeof val === 'object' && Object.prototype.hasOwnProperty.call(val, k))
                         val = val[k];
                     else {
                         val = undefined;

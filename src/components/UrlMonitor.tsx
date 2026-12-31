@@ -3,7 +3,7 @@ import {
   Activity, Wifi, WifiOff, Trash2, Play, Pause, Plus, RefreshCw, 
   TrendingUp, Edit, Copy, ChevronDown, ChevronRight, Search, 
   ExternalLink, FileText, Clock, AlertTriangle, Award, Check,
-  Bell, Calendar, Zap, Folder, Eye, EyeOff
+  Bell, Calendar, Folder, Eye, EyeOff
 } from 'lucide-react';
 
 export interface SyntheticStep {
@@ -74,9 +74,10 @@ interface PingResult {
 interface UrlMonitorProps {
   token: string | null;
   onLogout: () => void;
+  onOpenAlerts?: () => void;
 }
 
-export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
+export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenAlerts }) => {
   const [targets, setTargets] = useState<UrlTarget[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTarget, setSelectedTarget] = useState<UrlTarget | null>(null);
@@ -103,14 +104,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
   const [badgePeriod, setBadgePeriod] = useState<'24h' | '7d' | '30d' | '90d' | '365d'>('24h');
   const [customBaseUrl, setCustomBaseUrl] = useState(() => localStorage.getItem('nova_public_base_url') || window.location.origin);
 
-  // Webhooks & Maintenance Modal States
-  const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
-  const [alertDestinations, setAlertDestinations] = useState<any[]>([]);
-  const [newAlertName, setNewAlertName] = useState('');
-  const [newAlertType, setNewAlertType] = useState<'slack' | 'discord' | 'pagerduty' | 'msteams' | 'custom'>('slack');
-  const [newAlertUrl, setNewAlertUrl] = useState('');
-  const [testingAlertId, setTestingAlertId] = useState<string | null>(null);
-
+  // Maintenance Modal States
   const [isMaintenanceModalOpen, setIsMaintenanceModalOpen] = useState(false);
   const [maintenanceWindows, setMaintenanceWindows] = useState<any[]>([]);
   const [maintTitle, setMaintTitle] = useState('');
@@ -252,16 +246,6 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
     }
   }, [authFetch]);
 
-  const fetchAlerts = useCallback(async () => {
-    try {
-      const res = await authFetch('/api/url-monitor/alerts');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.destinations) setAlertDestinations(data.destinations);
-      }
-    } catch {}
-  }, [authFetch]);
-
   const fetchMaintenance = useCallback(async () => {
     try {
       const res = await authFetch('/api/url-monitor/maintenance');
@@ -270,42 +254,6 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
         if (data.windows) setMaintenanceWindows(data.windows);
       }
     } catch {}
-  }, [authFetch]);
-
-  const handleAddAlert = useCallback(async () => {
-    if (!newAlertName || !newAlertUrl) return;
-    try {
-      const res = await authFetch('/api/url-monitor/alerts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newAlertName, type: newAlertType, url: newAlertUrl })
-      });
-      if (res.ok) {
-        setNewAlertName('');
-        setNewAlertUrl('');
-        await fetchAlerts();
-      }
-    } catch { showError('Failed to add alert webhook.'); }
-  }, [authFetch, fetchAlerts, newAlertName, newAlertType, newAlertUrl, showError]);
-
-  const handleDeleteAlert = useCallback(async (id: string) => {
-    try {
-      await authFetch(`/api/url-monitor/alerts/${id}`, { method: 'DELETE' });
-      await fetchAlerts();
-    } catch { showError('Failed to delete alert webhook.'); }
-  }, [authFetch, fetchAlerts, showError]);
-
-  const handleTestAlert = useCallback(async (id: string) => {
-    setTestingAlertId(id);
-    try {
-      await authFetch('/api/url-monitor/alerts/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id })
-      });
-    } catch {} finally {
-      setTimeout(() => setTestingAlertId(null), 1500);
-    }
   }, [authFetch]);
 
   const handleAddMaintenance = useCallback(async () => {
@@ -355,12 +303,9 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
       // Use silent only when targets are already loaded (token refresh); show
       // the spinner on very first mount when the list is genuinely empty.
       fetchTargets({ silent: targets.length > 0 });
-      fetchAlerts();
       fetchMaintenance();
     }
-  // fetchTargets/fetchAlerts/fetchMaintenance are stable useCallback refs;
-  // listing them here ensures the effect re-runs if authFetch ever changes (token refresh)
-  }, [token, fetchTargets, fetchAlerts, fetchMaintenance]);
+  }, [token, fetchTargets, fetchMaintenance]);
 
   const [sloData, setSloData] = useState<any>(null);
 
@@ -878,7 +823,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             />
           ))}
         </svg>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--text-muted)', marginTop: '8px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-muted)', marginTop: '8px' }}>
           <span>{new Date(history[0].timestamp).toLocaleTimeString()}</span>
           <span>Max: {maxLatency}ms</span>
           <span>{new Date(history[history.length - 1].timestamp).toLocaleTimeString()}</span>
@@ -898,8 +843,8 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           position: 'fixed', bottom: '24px', right: '24px', zIndex: 9999,
           padding: '12px 20px', borderRadius: '10px',
           backgroundColor: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.35)',
-          backdropFilter: 'blur(10px)', color: 'var(--color-error)', fontSize: '13px', fontWeight: 600,
-          display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 24px rgba(239,68,68,0.15)',
+          color: 'var(--color-error)', fontSize: '13px', fontWeight: 600,
+          display: 'flex', alignItems: 'center', gap: '8px',
           animation: 'fadeIn 0.2s ease'
         }}>
           <AlertTriangle size={14} /> {errorToast}
@@ -914,9 +859,9 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px'
         }}>
           <span style={{ fontSize: '13px', color: 'var(--color-error)', fontWeight: 600 }}>
-            {pendingAction.action === 'clone' ? '⚠️ Click Clone again to confirm cloning this monitor.' : '⚠️ Click Delete again to confirm. This action cannot be undone.'}
+            {pendingAction.action === 'clone' ? 'Click Clone again to confirm cloning this monitor.' : 'Click Delete again to confirm. This action cannot be undone.'}
           </span>
-          <button onClick={() => setPendingAction(null)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px', lineHeight: 1 }}>✕</button>
+          <button onClick={() => setPendingAction(null)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px', lineHeight: 1 }}>×</button>
         </div>
       )}
 
@@ -927,7 +872,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             <Activity size={20} color="var(--color-primary)" />
           </div>
           <div>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.2 }}>{targets.length}</div>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>{targets.length}</div>
             <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Configured Monitors</div>
           </div>
         </div>
@@ -937,7 +882,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             <Wifi size={20} color="var(--color-success)" />
           </div>
           <div>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-success)', lineHeight: 1.2 }}>{upCount}</div>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--color-success)', lineHeight: 1.2 }}>{upCount}</div>
             <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Online / Operational</div>
           </div>
         </div>
@@ -947,7 +892,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             <WifiOff size={20} color="var(--color-error)" />
           </div>
           <div>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-error)', lineHeight: 1.2 }}>{downCount}</div>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--color-error)', lineHeight: 1.2 }}>{downCount}</div>
             <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Down / Outages</div>
           </div>
         </div>
@@ -957,7 +902,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             <TrendingUp size={20} color="var(--color-aws)" />
           </div>
           <div>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.2 }}>{uptimeRatio}%</div>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>{uptimeRatio}%</div>
             <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Overall System SLA</div>
           </div>
         </div>
@@ -971,7 +916,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           
           {/* Header Row */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h4 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>Monitors</h4>
+            <h4 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>Monitors</h4>
             <button 
               onClick={() => {
                 setEditingTargetId(null);
@@ -997,13 +942,13 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
 
           {/* Quick Action Toolbar */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
-            <button 
-              onClick={() => setIsAlertModalOpen(true)}
+            <button
+              onClick={() => onOpenAlerts?.()}
               className="btn btn-secondary"
               style={{ padding: '6px 8px', fontSize: '11px', borderRadius: '6px', gap: '4px', justifyContent: 'center' }}
-              title="Manage Alert Webhooks (Slack, Discord, PagerDuty, MS Teams)"
+              title="Open alert channels (SMTP, Slack, Teams, PagerDuty, Custom Webhook)"
             >
-              <Bell size={12} color="var(--color-aws)" /> Webhooks
+              <Bell size={12} strokeWidth={1.5} /> Alerts
             </button>
             <button 
               onClick={() => setIsMaintenanceModalOpen(true)}
@@ -1065,9 +1010,9 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       {collapsedGroups[grpName] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>{grpName}</span>
+                      <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-secondary)' }}>{grpName}</span>
                     </div>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', backgroundColor: 'rgba(255,255,255,0.04)', padding: '1px 6px', borderRadius: '8px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', backgroundColor: 'rgba(255,255,255,0.04)', padding: '1px 6px', borderRadius: '8px' }}>
                       {groupedTargets[grpName].length}
                     </span>
                   </div>
@@ -1096,7 +1041,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                               backgroundColor: isSelected ? 'rgba(0, 242, 254, 0.05)' : 'transparent',
                               borderLeft: isSelected ? '3px solid var(--color-primary)' : '3px solid transparent',
                               borderBottom: '1px solid rgba(255,255,255,0.02)',
-                              transition: 'all 0.15s ease'
+                              transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                             }}
                             onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.backgroundColor = 'var(--bg-hover)'; }}
                             onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent'; }}
@@ -1115,7 +1060,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                                   {t.name}
                                 </span>
                               </div>
-                              <span style={{ fontSize: '10px', flexShrink: 0, color: !isActive ? 'var(--text-muted)' : t.isUp ? 'var(--color-success)' : 'var(--color-error)' }}>
+                              <span style={{ fontSize: '11px', flexShrink: 0, color: !isActive ? 'var(--text-muted)' : t.isUp ? 'var(--color-success)' : 'var(--color-error)' }}>
                                 {!isActive ? 'Pause' : t.isUp ? 'Up' : 'Down'}
                               </span>
                             </div>
@@ -1123,7 +1068,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                               {t.certExpDays !== undefined ? (
                                 <span style={{ 
-                                  fontSize: '9px', 
+                                  fontSize: '11px', 
                                   padding: '1px 4px', 
                                   borderRadius: '4px',
                                   backgroundColor: t.certExpDays < 15 ? 'rgba(239,68,68,0.1)' : 'rgba(16,185,129,0.1)',
@@ -1132,7 +1077,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                                   Cert: {t.certExpDays}d
                                 </span>
                               ) : (
-                                <span style={{ fontSize: '9px', color: 'var(--text-muted)' }}>HTTP</span>
+                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>HTTP</span>
                               )}
                               {renderHeartbeatBar(t.recentPings, 'sm')}
                             </div>
@@ -1241,7 +1186,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       <input
                         type="text"
                         className="input-field"
-                        placeholder="e.g. Production API Gateway"
+                        placeholder="e.g. Production API"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                       />
@@ -1263,7 +1208,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>GROUP / CATEGORY</label>
                           {availableGroups.length > 0 && (
-                            <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                               {availableGroups.length} existing {availableGroups.length === 1 ? 'group' : 'groups'}
                             </span>
                           )}
@@ -1306,7 +1251,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                         {/* Interactive Clickable Group Pills */}
                         {availableGroups.length > 0 && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
-                            <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
                               Previously Created Groups:
                             </span>
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '76px', overflowY: 'auto', padding: '2px 0' }}>
@@ -1329,7 +1274,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                                       border: isSelected ? '1px solid var(--color-primary)' : '1px solid var(--border-main)',
                                       backgroundColor: isSelected ? 'rgba(0, 242, 254, 0.15)' : 'rgba(255, 255, 255, 0.04)',
                                       color: isSelected ? 'var(--color-primary)' : 'var(--text-secondary)',
-                                      transition: 'all 0.15s ease'
+                                      transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                                     }}
                                     title={isSelected ? `Selected: ${g} (click to deselect)` : `Select "${g}"`}
                                   >
@@ -1370,10 +1315,10 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       gap: 12
                     }}>
                       <div>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                           <span>Show on Public Status Page</span>
                           <span style={{
-                            fontSize: 10,
+                            fontSize: 11,
                             padding: '1px 6px',
                             borderRadius: 4,
                             backgroundColor: showOnPublicStatus ? 'rgba(0, 242, 254, 0.15)' : 'rgba(255, 255, 255, 0.05)',
@@ -1531,7 +1476,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       color: '#a5b4fc',
                       lineHeight: '1.4'
                     }}>
-                      <strong>💡 Multi-Step Synthetic Workflow Engine:</strong> Chain sequential API calls together. You can extract variables (e.g. <code>token</code>) from step responses and use <code>{`{{token}}`}</code> in subsequent step headers, body, or URLs.
+                      <strong>Multi-Step Synthetic Workflow Engine:</strong> Chain sequential API calls together. You can extract variables (e.g. <code>token</code>) from step responses and use <code>{`{{token}}`}</code> in subsequent step headers, body, or URLs.
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1584,7 +1529,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 700, color: '#38bdf8' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 500, color: '#38bdf8' }}>
                             #{sIdx + 1} — {step.name}
                           </span>
                           <button
@@ -1704,7 +1649,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       <span>/</span>
                       <span style={{ color: 'var(--text-secondary)' }}>{selectedTarget.group || 'General'}</span>
                     </div>
-                    <h2 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)', marginTop: '4px' }}>
+                    <h2 style={{ fontSize: '22px', fontWeight: 600, color: 'var(--text-primary)', marginTop: '4px' }}>
                       {selectedTarget.name}
                     </h2>
                     <a
@@ -1860,12 +1805,11 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       <span style={{ 
                         padding: '6px 14px', 
                         borderRadius: '6px', 
-                        fontWeight: 800,
+                        fontWeight: 600,
                         fontSize: '14px',
                         color: '#fff',
                         backgroundColor: selectedTarget.status !== 'active' ? 'var(--text-muted)' : selectedTarget.isUp ? 'var(--color-success)' : 'var(--color-error)',
-                        boxShadow: selectedTarget.status === 'active' ? (selectedTarget.isUp ? 'var(--glow-success)' : 'var(--glow-error)') : 'none'
-                      }}>
+                        }}>
                         {selectedTarget.status !== 'active' ? 'PAUSED' : selectedTarget.isUp ? 'UP' : 'DOWN'}
                       </span>
                       <span style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -1884,7 +1828,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                     <div style={{ flex: 1, marginRight: '16px', display: 'flex', alignItems: 'center' }}>
                       {renderHeartbeatBar(selectedTarget.recentPings, 'lg')}
                     </div>
-                    <span style={{ fontSize: '15px', fontWeight: 800, color: 'var(--color-success)', whiteSpace: 'nowrap' }}>
+                    <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-success)', whiteSpace: 'nowrap' }}>
                       {uptime24h}%
                     </span>
                   </div>
@@ -1920,11 +1864,11 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                           fontSize: '11px',
                           borderRadius: '6px',
                           fontWeight: 600,
-                          background: isActive ? 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)' : 'rgba(255,255,255,0.03)',
-                          color: isActive ? '#060913' : 'var(--text-secondary)',
+                          background: isActive ? 'var(--text-primary)' : 'var(--bg-hover)',
+                          color: isActive ? 'var(--bg-base)' : 'var(--text-secondary)',
                           border: isActive ? '1px solid transparent' : '1px solid var(--border-main)',
                           cursor: 'pointer',
-                          transition: 'all 0.15s ease'
+                          transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                         }}
                       >
                         {labels[period]}
@@ -1937,28 +1881,28 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
               {/* Statistics Cards Row */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '16px' }}>
                 <div className="glass-panel" style={{ padding: '16px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Response (Current)</div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: selectedTarget.isUp ? 'var(--color-success)' : 'var(--color-error)' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>Response (Current)</div>
+                  <div style={{ fontSize: '18px', fontWeight: 600, color: selectedTarget.isUp ? 'var(--color-success)' : 'var(--color-error)' }}>
                     {selectedTarget.lastLatency ? `${selectedTarget.lastLatency} ms` : '—'}
                   </div>
                 </div>
 
                 <div className="glass-panel" style={{ padding: '16px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>
                     Avg. Response ({selectedSlaPeriod === '24h' ? '24h' : selectedSlaPeriod})
                   </div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--color-primary)' }}>
+                  <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-primary)' }}>
                     {slaMetrics?.[selectedSlaPeriod]?.avgLatency !== undefined ? `${slaMetrics[selectedSlaPeriod].avgLatency} ms` : '—'}
                   </div>
                 </div>
 
                 <div className="glass-panel" style={{ padding: '16px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>
                     Availability ({selectedSlaPeriod === '24h' ? '24h' : selectedSlaPeriod})
                   </div>
                   <div style={{ 
                     fontSize: '18px', 
-                    fontWeight: 800, 
+                    fontWeight: 600, 
                     color: slaMetrics?.[selectedSlaPeriod]?.ratio !== undefined 
                       ? (slaMetrics[selectedSlaPeriod].ratio >= 99.9 ? 'var(--color-success)' : slaMetrics[selectedSlaPeriod].ratio >= 99.0 ? 'var(--color-warning)' : 'var(--color-error)') 
                       : 'var(--text-muted)' 
@@ -1968,28 +1912,28 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                 </div>
 
                 <div className="glass-panel" style={{ padding: '16px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>
                     Total Checks ({selectedSlaPeriod === '24h' ? '24h' : selectedSlaPeriod})
                   </div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--color-aws)' }}>
+                  <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-aws)' }}>
                     {slaMetrics?.[selectedSlaPeriod]?.total !== undefined ? `${slaMetrics[selectedSlaPeriod].total}` : '—'}
                   </div>
                 </div>
 
                 <div className="glass-panel" style={{ padding: '16px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '4px', justifyContent: 'center' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>SSL Cert Expiry</div>
+                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>SSL Cert Expiry</div>
                   {selectedTarget.certExpDays !== undefined ? (
                     <div>
                       <span style={{ 
                         fontSize: '16px', 
-                        fontWeight: 800, 
+                        fontWeight: 600, 
                         color: selectedTarget.certExpDays < 15 ? 'var(--color-error)' : selectedTarget.certExpDays < 30 ? 'var(--color-warning)' : 'var(--color-success)' 
                       }}>
                         {selectedTarget.certExpDays} Days
                       </span>
                     </div>
                   ) : (
-                    <div style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-muted)' }}>N/A</div>
+                    <div style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-muted)' }}>N/A</div>
                   )}
                 </div>
               </div>
@@ -1999,12 +1943,12 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Award size={16} color="var(--color-aws)" />
-                    <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
                       SLO Error Budget & Burn Rate (30-Day Window)
                     </span>
                   </div>
                   <span style={{ 
-                    fontSize: '10px', fontWeight: 700, padding: '3px 8px', borderRadius: '12px',
+                    fontSize: '11px', fontWeight: 500, padding: '3px 8px', borderRadius: '12px',
                     backgroundColor: sloData?.burnRateStatus === 'CRITICAL_BURN' ? 'rgba(239,68,68,0.15)' : 'rgba(16,185,129,0.15)',
                     color: sloData?.burnRateStatus === 'CRITICAL_BURN' ? '#ef4444' : '#34d399',
                     border: `1px solid ${sloData?.burnRateStatus === 'CRITICAL_BURN' ? 'rgba(239,68,68,0.3)' : 'rgba(16,185,129,0.3)'}`
@@ -2076,7 +2020,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                                 alignItems: 'center', 
                                 gap: '4px',
                                 fontSize: '11px',
-                                fontWeight: 700,
+                                fontWeight: 500,
                                 color: h.isUp ? 'var(--color-success)' : 'var(--color-error)' 
                               }}>
                                 <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: h.isUp ? 'var(--color-success)' : 'var(--color-error)' }} />
@@ -2108,18 +2052,18 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       style={{
                         display: 'flex', alignItems: 'center', gap: 6,
                         padding: '6px 18px', borderRadius: 8, cursor: 'pointer',
-                        fontSize: 12, fontWeight: 700,
+                        fontSize: 12, fontWeight: 500,
                         border: '1px solid var(--border-main)',
                         backgroundColor: 'var(--bg-input)',
                         color: 'var(--color-primary)',
-                        transition: 'all 0.15s'
+                        transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                       }}
                       onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--color-primary)')}
                       onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-main)')}
                     >
                       Show 15 More
                       <span style={{
-                        padding: '1px 7px', borderRadius: 4, fontSize: 10,
+                        padding: '1px 7px', borderRadius: 4, fontSize: 11,
                         backgroundColor: 'rgba(0,242,254,0.08)',
                         border: '1px solid rgba(0,242,254,0.2)',
                         color: 'var(--text-muted)'
@@ -2193,8 +2137,8 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                               <span style={{
                                 padding: '2px 8px',
                                 borderRadius: '4px',
-                                fontSize: '10px',
-                                fontWeight: 700,
+                                fontSize: '11px',
+                                fontWeight: 500,
                                 backgroundColor: inc.isResolved ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.15)',
                                 color: inc.isResolved ? 'var(--color-success)' : 'var(--color-error)',
                                 border: `1px solid ${inc.isResolved ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)'}`
@@ -2230,18 +2174,18 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       style={{
                         display: 'flex', alignItems: 'center', gap: 8,
                         padding: '6px 18px', borderRadius: 8, cursor: 'pointer',
-                        fontSize: 11, fontWeight: 700,
+                        fontSize: 11, fontWeight: 500,
                         backgroundColor: 'rgba(0,242,254,0.06)',
                         border: '1px solid rgba(0,242,254,0.25)',
                         color: 'var(--color-primary)',
-                        transition: 'all 0.15s'
+                        transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                       }}
                       onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--color-primary)')}
                       onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-main)')}
                     >
                       Show 10 More Incidents
                       <span style={{
-                        padding: '1px 7px', borderRadius: 4, fontSize: 10,
+                        padding: '1px 7px', borderRadius: 4, fontSize: 11,
                         backgroundColor: 'rgba(0,242,254,0.08)',
                         border: '1px solid rgba(0,242,254,0.2)',
                         color: 'var(--text-muted)'
@@ -2299,7 +2243,6 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           right: 0,
           bottom: 0,
           backgroundColor: 'rgba(6, 9, 19, 0.85)',
-          backdropFilter: 'blur(8px)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -2318,13 +2261,13 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             gap: '24px'
           }}>
             <div>
-              <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '8px', letterSpacing: '-0.4px' }}>
+              <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '8px', letterSpacing: '-0.4px' }}>
                 Customize SLA Audit Report
               </h3>
               <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
                 {(pdfCompanyName || pdfCompanyLogo) ? (
                   <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>
-                    ✓ Saved branding preferences are active & pre-filled. You can edit or remove them anytime.
+                    Saved branding preferences are active & pre-filled. You can edit or remove them anytime.
                   </span>
                 ) : (
                   'Enhance your PDF report header by adding custom company branding. Your settings will be automatically saved for all future reports.'
@@ -2334,7 +2277,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
+                <label style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
                   REPORT TARGET SCOPE
                 </label>
                 <select
@@ -2343,15 +2286,15 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   onChange={e => setPdfScope(e.target.value as any)}
                   style={{ padding: '12px 14px', borderRadius: '8px' }}
                 >
-                  <option value="all">🌐 All Monitored URLs ({targets.length} Endpoints Consolidated Audit)</option>
+                  <option value="all">All Monitored URLs ({targets.length} Endpoints Consolidated Audit)</option>
                   {(pdfTarget || selectedTarget) && (
-                    <option value="selected">🎯 Single Target Only ({(pdfTarget || selectedTarget)?.name})</option>
+                    <option value="selected">Single Target Only ({(pdfTarget || selectedTarget)?.name})</option>
                   )}
                 </select>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
+                <label style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
                   COMPANY NAME
                 </label>
                 <input
@@ -2365,7 +2308,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
+                <label style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.5px' }}>
                   COMPANY LOGO IMAGE
                 </label>
                 <input
@@ -2397,7 +2340,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       <button
                         type="button"
                         onClick={() => setPdfCompanyLogo('')}
-                        style={{ background: 'none', border: 'none', color: 'var(--color-error)', fontSize: '10px', cursor: 'pointer', fontWeight: 700, padding: 0, textAlign: 'left' }}
+                        style={{ background: 'none', border: 'none', color: 'var(--color-error)', fontSize: '11px', cursor: 'pointer', fontWeight: 500, padding: 0, textAlign: 'left' }}
                       >
                         Remove logo
                       </button>
@@ -2427,11 +2370,10 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   padding: '12px 24px',
                   borderRadius: '8px',
                   fontSize: '13px',
-                  fontWeight: 700,
-                  background: 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)',
-                  color: '#060913',
-                  border: 'none',
-                  boxShadow: '0 4px 15px rgba(0, 242, 254, 0.25)'
+                  fontWeight: 500,
+                  background: 'var(--text-primary)',
+                  color: 'var(--bg-base)',
+                  border: 'none'
                 }}
               >
                 {isGeneratingPdf ? 'Generating PDF...' : 'Download PDF'}
@@ -2447,7 +2389,6 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           position: 'fixed',
           top: 0, left: 0, right: 0, bottom: 0,
           backgroundColor: 'rgba(0, 0, 0, 0.75)',
-          backdropFilter: 'blur(6px)',
           zIndex: 9999,
           display: 'flex',
           alignItems: 'center',
@@ -2462,7 +2403,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   <Award size={18} color="var(--color-aws)" />
                 </div>
                 <div>
-                  <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                  <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                     Live SVG Status Badges
                   </h3>
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
@@ -2474,7 +2415,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                 onClick={() => setBadgeTarget(null)}
                 style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px', padding: '4px' }}
               >
-                ✕
+                ×
               </button>
             </div>
 
@@ -2485,7 +2426,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
             {/* Domain / Base URL Input Bar */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: 'var(--bg-input)', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-main)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.04em' }}>
                   Public Domain / Host for Embed Links:
                 </span>
                 <button
@@ -2494,7 +2435,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                     setCustomBaseUrl(window.location.origin);
                     localStorage.setItem('nova_public_base_url', window.location.origin);
                   }}
-                  style={{ background: 'none', border: 'none', color: 'var(--color-primary)', fontSize: '10px', cursor: 'pointer', fontWeight: 600 }}
+                  style={{ background: 'none', border: 'none', color: 'var(--color-primary)', fontSize: '11px', cursor: 'pointer', fontWeight: 600 }}
                 >
                   Reset Active Host ({window.location.origin})
                 </button>
@@ -2515,14 +2456,14 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                 placeholder="e.g. https://status.xyz.com"
                 style={{ fontSize: '12px', fontFamily: 'var(--font-mono)' }}
               />
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)', lineHeight: '1.4' }}>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: '1.4' }}>
                 Auto-detects your active DNS host (e.g. <code>https://xyz.com</code>). You can also edit it above to output custom public URLs in Markdown and HTML embeds.
               </span>
             </div>
 
             {/* Time Period Selector Bar */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', backgroundColor: 'var(--bg-input)', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-main)' }}>
-              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.04em' }}>
                 Uptime Period:
               </span>
               {[
@@ -2583,7 +2524,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <div>
-                        <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>{bItem.label}</div>
+                        <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>{bItem.label}</div>
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{bItem.desc}</div>
                       </div>
 
@@ -2596,7 +2537,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                     {/* Copyable Markdown & HTML Controls */}
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <label style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Markdown Embed</label>
+                        <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>Markdown Embed</label>
                         <div style={{ display: 'flex', gap: '6px' }}>
                           <input
                             type="text"
@@ -2622,7 +2563,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       </div>
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <label style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>HTML Embed</label>
+                        <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>HTML Embed</label>
                         <div style={{ display: 'flex', gap: '6px' }}>
                           <input
                             type="text"
@@ -2667,101 +2608,6 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
         </div>
       )}
 
-      {/* ─── ALERT WEBHOOK DESTINATIONS MODAL ─── */}
-      {isAlertModalOpen && (
-        <div style={{
-          position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)',
-          zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'
-        }}>
-          <div className="glass-panel" style={{ width: '100%', maxWidth: '640px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px', maxHeight: '90vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: 'rgba(255, 153, 0, 0.1)', border: '1px solid rgba(255, 153, 0, 0.25)' }}>
-                  <Bell size={18} color="var(--color-aws)" />
-                </div>
-                <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-                  Alert Destinations & Webhooks
-                </h3>
-              </div>
-              <button onClick={() => setIsAlertModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>✕</button>
-            </div>
-
-            {/* Add Alert Form */}
-            <div style={{ backgroundColor: 'var(--bg-input)', padding: '14px', borderRadius: '10px', border: '1px solid var(--border-main)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Add New Webhook Integration</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: '8px' }}>
-                <input
-                  type="text"
-                  placeholder="Integration Name (e.g. Slack #ops-alerts)"
-                  value={newAlertName}
-                  onChange={e => setNewAlertName(e.target.value)}
-                  className="input-field"
-                  style={{ fontSize: '12px' }}
-                />
-                <select
-                  value={newAlertType}
-                  onChange={e => setNewAlertType(e.target.value as any)}
-                  className="input-field"
-                  style={{ fontSize: '12px' }}
-                >
-                  <option value="slack">Slack</option>
-                  <option value="discord">Discord</option>
-                  <option value="pagerduty">PagerDuty</option>
-                  <option value="msteams">MS Teams</option>
-                  <option value="custom">HTTP POST</option>
-                </select>
-              </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="text"
-                  placeholder="Webhook URL (e.g. https://hooks.slack.com/services/...)"
-                  value={newAlertUrl}
-                  onChange={e => setNewAlertUrl(e.target.value)}
-                  className="input-field"
-                  style={{ flex: 1, fontSize: '12px', fontFamily: 'var(--font-mono)' }}
-                />
-                <button type="button" onClick={handleAddAlert} className="btn btn-primary" style={{ padding: '6px 14px', fontSize: '12px', whiteSpace: 'nowrap' }}>
-                  <Plus size={13} /> Add Webhook
-                </button>
-              </div>
-            </div>
-
-            {/* Existing Webhooks List */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Active Alert Destinations ({alertDestinations.length})</span>
-              {alertDestinations.length === 0 ? (
-                <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>No alert webhooks configured yet. Add one above to receive instant Slack/Discord/PagerDuty alerts when URLs fail.</div>
-              ) : (
-                alertDestinations.map(d => (
-                  <div key={d.id} style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-main)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                    <div>
-                      <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>{d.name}</span>
-                        <span style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '4px', background: 'rgba(0, 242, 254, 0.1)', color: 'var(--color-primary)', textTransform: 'uppercase' }}>{d.type}</span>
-                      </div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>{d.url}</div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <button type="button" onClick={() => handleTestAlert(d.id)} className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '11px' }}>
-                        {testingAlertId === d.id ? <Check size={12} color="var(--color-success)" /> : <Zap size={12} />}
-                        {testingAlertId === d.id ? 'Sent!' : 'Test Ping'}
-                      </button>
-                      <button type="button" onClick={() => handleDeleteAlert(d.id)} style={{ background: 'none', border: 'none', color: 'var(--color-error)', cursor: 'pointer', padding: '4px' }}>
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
-              <button type="button" onClick={() => setIsAlertModalOpen(false)} className="btn btn-secondary" style={{ padding: '8px 16px' }}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ─── MAINTENANCE SCHEDULE MANAGER MODAL ─── */}
       {isMaintenanceModalOpen && (() => {
         const DAY_LABELS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -2769,8 +2615,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
           setMaintRecurringDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d]);
         return (
           <div style={{
-            position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)',
-            zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'
+            position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'
           }}>
             <div className="glass-panel" style={{ width: '100%', maxWidth: '640px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px', maxHeight: '90vh', overflowY: 'auto' }}>
               {/* Header */}
@@ -2779,16 +2624,16 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
                     <Calendar size={18} color="var(--color-success)" />
                   </div>
-                  <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                  <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                     Scheduled Maintenance Windows
                   </h3>
                 </div>
-                <button onClick={() => setIsMaintenanceModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>✕</button>
+                <button onClick={() => setIsMaintenanceModalOpen(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>×</button>
               </div>
 
               {/* Form */}
               <div style={{ backgroundColor: 'var(--bg-input)', padding: '16px', borderRadius: '10px', border: '1px solid var(--border-main)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Schedule Planned System Maintenance</div>
+                <div style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-secondary)' }}>Schedule Planned System Maintenance</div>
 
                 {/* Title */}
                 <input
@@ -2810,10 +2655,10 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                         type="button"
                         onClick={() => setMaintIsRecurring(i === 1)}
                         style={{
-                          padding: '5px 14px', fontSize: '11px', fontWeight: 700, borderRadius: '6px', cursor: 'pointer', border: 'none',
+                          padding: '5px 14px', fontSize: '11px', fontWeight: 500, borderRadius: '6px', cursor: 'pointer', border: 'none',
                           backgroundColor: active ? 'var(--color-primary)' : 'rgba(255,255,255,0.06)',
                           color: active ? '#000' : 'var(--text-secondary)',
-                          transition: 'all 0.15s'
+                          transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                         }}
                       >{label === 'Recurring' ? '🔁 ' + label : '📅 ' + label}</button>
                     );
@@ -2824,11 +2669,11 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                 {!maintIsRecurring && (
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                     <div>
-                      <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Start Time:</label>
+                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Start Time:</label>
                       <input type="datetime-local" value={maintStartTime} onChange={e => setMaintStartTime(e.target.value)} className="input-field" style={{ fontSize: '11px' }} />
                     </div>
                     <div>
-                      <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>End Time:</label>
+                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>End Time:</label>
                       <input type="datetime-local" value={maintEndTime} onChange={e => setMaintEndTime(e.target.value)} className="input-field" style={{ fontSize: '11px' }} />
                     </div>
                   </div>
@@ -2839,7 +2684,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {/* Day-of-week selector */}
                     <div>
-                      <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>Repeat on days (UTC):</label>
+                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>Repeat on days (UTC):</label>
                       {/* Presets */}
                       <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
                         {[
@@ -2852,7 +2697,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                             type="button"
                             onClick={() => setMaintRecurringDays(preset.days)}
                             style={{
-                              padding: '3px 10px', fontSize: '10px', fontWeight: 700, borderRadius: '4px', cursor: 'pointer', border: '1px solid var(--border-main)',
+                              padding: '3px 10px', fontSize: '11px', fontWeight: 500, borderRadius: '4px', cursor: 'pointer', border: '1px solid var(--border-main)',
                               backgroundColor: JSON.stringify(maintRecurringDays.slice().sort()) === JSON.stringify(preset.days.slice().sort())
                                 ? 'rgba(0,242,254,0.15)' : 'rgba(255,255,255,0.04)',
                               color: 'var(--text-secondary)'
@@ -2868,11 +2713,11 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                             type="button"
                             onClick={() => toggleDay(idx)}
                             style={{
-                              width: '36px', height: '36px', borderRadius: '6px', fontSize: '11px', fontWeight: 700,
+                              width: '36px', height: '36px', borderRadius: '6px', fontSize: '11px', fontWeight: 500,
                               cursor: 'pointer', border: '1px solid var(--border-main)',
                               backgroundColor: maintRecurringDays.includes(idx) ? 'rgba(0,242,254,0.15)' : 'rgba(255,255,255,0.04)',
                               color: maintRecurringDays.includes(idx) ? 'var(--color-primary)' : 'var(--text-muted)',
-                              transition: 'all 0.15s'
+                              transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
                             }}
                           >{day}</button>
                         ))}
@@ -2882,15 +2727,15 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                     {/* Time range */}
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                       <div>
-                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Daily start (UTC HH:MM):</label>
+                        <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Daily start (UTC HH:MM):</label>
                         <input type="time" value={maintRecurringStart} onChange={e => setMaintRecurringStart(e.target.value)} className="input-field" style={{ fontSize: '12px' }} />
                       </div>
                       <div>
-                        <label style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Daily end (UTC HH:MM):</label>
+                        <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '2px' }}>Daily end (UTC HH:MM):</label>
                         <input type="time" value={maintRecurringEnd} onChange={e => setMaintRecurringEnd(e.target.value)} className="input-field" style={{ fontSize: '12px' }} />
                       </div>
                     </div>
-                    <div style={{ fontSize: '10px', color: 'var(--text-muted)', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'rgba(0,242,254,0.04)', border: '1px solid rgba(0,242,254,0.1)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'rgba(0,242,254,0.04)', border: '1px solid rgba(0,242,254,0.1)' }}>
                       ⏰ Times are in <strong>UTC</strong>. Window silences alerts every selected day between {maintRecurringStart} – {maintRecurringEnd} UTC.
                     </div>
                   </div>
@@ -2905,7 +2750,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
 
               {/* Maintenance Window List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Active &amp; Upcoming Schedules ({maintenanceWindows.length})</span>
+                <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-muted)' }}>Active &amp; Upcoming Schedules ({maintenanceWindows.length})</span>
                 {maintenanceWindows.length === 0 ? (
                   <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>No maintenance windows scheduled. Alerts will fire normally for all targets.</div>
                 ) : (
@@ -2919,9 +2764,9 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout }) => {
                       <div key={m.id} style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-main)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>{m.title}</span>
+                            <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>{m.title}</span>
                             {m.isRecurring && (
-                              <span style={{ fontSize: '9px', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(0,242,254,0.1)', color: 'var(--color-primary)', fontWeight: 700, border: '1px solid rgba(0,242,254,0.2)', flexShrink: 0 }}>🔁 RECURRING</span>
+                              <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(0,242,254,0.1)', color: 'var(--color-primary)', fontWeight: 500, border: '1px solid rgba(0,242,254,0.2)', flexShrink: 0 }}>🔁 RECURRING</span>
                             )}
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '3px' }}>

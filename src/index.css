@@ -1,213 +1,212 @@
-/* 1. Cyberpunk Cyan (Default) */
+/* 1. Graphite Dark (Default) */
 :root, [data-theme="cyberpunk"] {
-  /* Colors */
-  --bg-base: #060913;
-  --bg-card: rgba(13, 20, 38, 0.45);
-  --bg-sidebar: rgba(8, 12, 24, 0.85);
-  --bg-panel: rgba(17, 25, 48, 0.7);
+  --bg-base: #111214;
+  --bg-card: #181a1f;
+  --bg-sidebar: #14161a;
+  --bg-panel: #1e2026;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(7, 10, 22, 0.6);
-  
-  --border-main: rgba(255, 255, 255, 0.06);
-  --border-active: rgba(0, 242, 254, 0.4);
-  --border-glow: rgba(0, 242, 254, 0.15);
-  
-  --color-primary: #00f2fe;
-  --color-primary-dark: #00b8d4;
-  --color-aws: #ff9900;
-  --color-success: #10b981;
-  --color-warning: #f59e0b;
+  --bg-input: #121418;
+
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(56, 189, 248, 0.45);
+  --border-glow: rgba(255, 255, 255, 0.12);
+
+  --color-primary: #38bdf8;
+  --color-primary-dark: #0284c7;
+  --color-aws: #d97706;
+  --color-success: #22c55e;
+  --color-warning: #eab308;
   --color-error: #ef4444;
-  --color-purple: #a855f7;
-  
-  /* Text */
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  
-  /* Typography */
-  --font-sans: 'Inter', sans-serif;
-  --font-heading: 'Outfit', sans-serif;
+  --color-purple: #a78bfa;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-heading: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  
-  /* Shadows & Glows */
-  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
-  --glow-cyan: 0 0 15px rgba(0, 242, 254, 0.25);
-  --glow-success: 0 0 15px rgba(16, 185, 129, 0.25);
-  --glow-error: 0 0 15px rgba(239, 68, 68, 0.25);
-  --glow-aws: 0 0 15px rgba(255, 153, 0, 0.25);
-  --glow-purple: 0 0 15px rgba(168, 85, 247, 0.25);
-  
-  /* Layout */
-  --sidebar-width: 260px;
+
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --glow-cyan: none;
+  --glow-success: none;
+  --glow-error: none;
+  --glow-aws: none;
+  --glow-purple: none;
+
+  --sidebar-width: 256px;
   --sidebar-collapsed-width: 64px;
-  --header-height: 70px;
+  --header-height: 64px;
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* 2. Dracula Purple / Neon Violet Theme */
+/* 2. Dracula Slate */
 [data-theme="dracula"] {
-  --bg-base: #0b0717;
-  --bg-card: rgba(25, 16, 48, 0.45);
-  --bg-sidebar: rgba(14, 9, 28, 0.88);
-  --bg-panel: rgba(30, 20, 58, 0.7);
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-input: rgba(15, 10, 30, 0.6);
-  --border-main: rgba(168, 85, 247, 0.15);
-  --border-active: rgba(168, 85, 247, 0.5);
-  --border-glow: rgba(168, 85, 247, 0.25);
-  --color-primary: #a855f7;
+  --bg-base: #13111c;
+  --bg-card: #1b1826;
+  --bg-sidebar: #161420;
+  --bg-panel: #221e30;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-input: #14121d;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(167, 139, 250, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
+  --color-primary: #a78bfa;
   --color-primary-dark: #7c3aed;
-  --text-primary: #faf5ff;
-  --text-secondary: #c084fc;
-  --text-muted: #a78bfa;
+  --text-primary: #f5f3ff;
+  --text-secondary: #ddd6fe;
+  --text-muted: #a1a1aa;
 }
 
-/* 3. Emerald Matrix / Dark Forest Theme */
+/* 3. Emerald Slate */
 [data-theme="emerald"] {
-  --bg-base: #05130e;
-  --bg-card: rgba(12, 38, 28, 0.45);
-  --bg-sidebar: rgba(8, 24, 18, 0.88);
-  --bg-panel: rgba(16, 48, 36, 0.7);
+  --bg-base: #0e1412;
+  --bg-card: #141d1a;
+  --bg-sidebar: #111815;
+  --bg-panel: #192420;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(6, 20, 15, 0.6);
-  --border-main: rgba(16, 185, 129, 0.15);
-  --border-active: rgba(16, 185, 129, 0.5);
-  --border-glow: rgba(16, 185, 129, 0.25);
-  --color-primary: #10b981;
-  --color-primary-dark: #059669;
+  --bg-input: #0f1614;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(34, 197, 94, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
+  --color-primary: #22c55e;
+  --color-primary-dark: #16a34a;
   --text-primary: #ecfdf5;
-  --text-secondary: #6ee7b7;
-  --text-muted: #34d399;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
 }
 
-/* 4. Sunset Amber / AWS Warm Theme */
+/* 4. Amber Slate */
 [data-theme="amber"] {
-  --bg-base: #140d07;
-  --bg-card: rgba(38, 24, 12, 0.45);
-  --bg-sidebar: rgba(24, 15, 8, 0.88);
-  --bg-panel: rgba(48, 30, 15, 0.7);
+  --bg-base: #15120f;
+  --bg-card: #1d1915;
+  --bg-sidebar: #181411;
+  --bg-panel: #241f1a;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(20, 12, 6, 0.6);
-  --border-main: rgba(255, 153, 0, 0.15);
-  --border-active: rgba(255, 153, 0, 0.5);
-  --border-glow: rgba(255, 153, 0, 0.25);
-  --color-primary: #ff9900;
+  --bg-input: #14110e;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(245, 158, 11, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
+  --color-primary: #f59e0b;
   --color-primary-dark: #d97706;
-  --text-primary: #fffbeb;
-  --text-secondary: #fcd34d;
-  --text-muted: #fbbf24;
+  --text-primary: #fafaf9;
+  --text-secondary: #d6d3d1;
+  --text-muted: #a8a29e;
 }
 
-/* 5. Enterprise Light / Nordic Slate Theme */
+/* 5. Nordic Light */
 [data-theme="light"] {
-  --bg-base: #f1f5f9;
+  --bg-base: #f4f5f7;
   --bg-card: #ffffff;
-  --bg-sidebar: #ffffff;
-  --bg-panel: #ffffff;
-  --bg-hover: rgba(0, 0, 0, 0.04);
-  --bg-input: #f8fafc;
-  --border-main: #e2e8f0;
-  --border-active: #2563eb;
-  --border-glow: rgba(37, 99, 235, 0.2);
+  --bg-sidebar: #fafafa;
+  --bg-panel: #f8fafc;
+  --bg-hover: rgba(15, 23, 42, 0.04);
+  --bg-input: #ffffff;
+  --border-main: rgba(15, 23, 42, 0.1);
+  --border-active: rgba(37, 99, 235, 0.45);
+  --border-glow: rgba(15, 23, 42, 0.14);
   --color-primary: #2563eb;
   --color-primary-dark: #1d4ed8;
+  --color-aws: #b45309;
+  --color-success: #15803d;
+  --color-warning: #a16207;
+  --color-error: #b91c1c;
+  --color-purple: #6d28d9;
   --text-primary: #0f172a;
-  --text-secondary: #475569;
+  --text-secondary: #334155;
   --text-muted: #64748b;
-  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 4px 16px rgba(15, 23, 42, 0.06);
 }
 
-/* 6. Synthwave Neon Magenta Theme */
+/* 6. Synthwave Rose */
 [data-theme="synthwave"] {
-  --bg-base: #13091e;
-  --bg-card: rgba(42, 18, 62, 0.45);
-  --bg-sidebar: rgba(22, 10, 36, 0.88);
-  --bg-panel: rgba(52, 22, 78, 0.7);
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-input: rgba(20, 8, 32, 0.6);
-  --border-main: rgba(244, 63, 94, 0.2);
-  --border-active: rgba(244, 63, 94, 0.6);
-  --border-glow: rgba(244, 63, 94, 0.25);
-  --color-primary: #ff007f;
+  --bg-base: #161117;
+  --bg-card: #1e1720;
+  --bg-sidebar: #19131b;
+  --bg-panel: #261d28;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-input: #151016;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(244, 63, 94, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
+  --color-primary: #fb7185;
   --color-primary-dark: #e11d48;
   --text-primary: #fff1f2;
-  --text-secondary: #fda4af;
-  --text-muted: #f43f5e;
+  --text-secondary: #e2e8f0;
+  --text-muted: #94a3b8;
 }
 
-/* 7. Tokyo Night Azure Theme */
+/* 7. Tokyo Night */
 [data-theme="tokyo-night"] {
-  --bg-base: #1a1b26;
-  --bg-card: rgba(36, 40, 59, 0.55);
-  --bg-sidebar: rgba(22, 24, 38, 0.88);
-  --bg-panel: rgba(41, 46, 66, 0.7);
+  --bg-base: #161822;
+  --bg-card: #1d202d;
+  --bg-sidebar: #191b26;
+  --bg-panel: #232737;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(26, 27, 38, 0.7);
-  --border-main: rgba(122, 162, 247, 0.2);
-  --border-active: rgba(122, 162, 247, 0.6);
-  --border-glow: rgba(122, 162, 247, 0.25);
+  --bg-input: #151720;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(122, 162, 247, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
   --color-primary: #7aa2f7;
   --color-primary-dark: #3d59a1;
-  --text-primary: #c0caf5;
-  --text-secondary: #9aa5ce;
-  --text-muted: #899ac4;
+  --text-primary: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
 }
 
-/* 8. Solarized Dark Teal Theme */
+/* 8. Solarized Dark */
 [data-theme="solarized"] {
-  --bg-base: #002b36;
-  --bg-card: rgba(7, 54, 66, 0.55);
-  --bg-sidebar: rgba(0, 33, 43, 0.88);
-  --bg-panel: rgba(10, 68, 82, 0.7);
+  --bg-base: #072026;
+  --bg-card: #0c2b33;
+  --bg-sidebar: #09242b;
+  --bg-panel: #103640;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(0, 40, 50, 0.6);
-  --border-main: rgba(42, 161, 152, 0.2);
-  --border-active: rgba(42, 161, 152, 0.6);
-  --border-glow: rgba(42, 161, 152, 0.25);
+  --bg-input: #061c22;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(42, 161, 152, 0.55);
+  --border-glow: rgba(255, 255, 255, 0.12);
   --color-primary: #2aa198;
   --color-primary-dark: #268bd2;
-  --text-primary: #fdf6e3;
-  --text-secondary: #93a1a1;
-  --text-muted: #839496;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
 }
 
-/* 9. Monokai Gold Theme */
+/* 9. Monokai Graphite */
 [data-theme="monokai"] {
-  --bg-base: #1e1f1c;
-  --bg-card: rgba(39, 40, 34, 0.65);
-  --bg-sidebar: rgba(25, 26, 22, 0.88);
-  --bg-panel: rgba(46, 47, 40, 0.7);
+  --bg-base: #1a1b18;
+  --bg-card: #22231f;
+  --bg-sidebar: #1d1e1b;
+  --bg-panel: #282a25;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(22, 23, 20, 0.6);
-  --border-main: rgba(230, 219, 116, 0.2);
-  --border-active: rgba(230, 219, 116, 0.6);
-  --border-glow: rgba(230, 219, 116, 0.25);
+  --bg-input: #171815;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(230, 219, 116, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
   --color-primary: #e6db74;
-  --color-primary-dark: #f92672;
+  --color-primary-dark: #ca8a04;
   --text-primary: #f8f8f2;
-  --text-secondary: #a6e22e;
-  --text-muted: #75715e;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
 }
 
-/* 10. Midnight Sapphire Theme */
+/* 10. Midnight Sapphire */
 [data-theme="sapphire"] {
-  --bg-base: #0a1128;
-  --bg-card: rgba(12, 27, 62, 0.55);
-  --bg-sidebar: rgba(7, 16, 38, 0.88);
-  --bg-panel: rgba(18, 38, 86, 0.7);
+  --bg-base: #0f141f;
+  --bg-card: #161d2c;
+  --bg-sidebar: #121826;
+  --bg-panel: #1c2436;
   --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-input: rgba(8, 20, 48, 0.6);
-  --border-main: rgba(59, 130, 246, 0.2);
-  --border-active: rgba(59, 130, 246, 0.6);
-  --border-glow: rgba(59, 130, 246, 0.25);
-  --color-primary: #3b82f6;
-  --color-primary-dark: #1d4ed8;
-  --text-primary: #eff6ff;
-  --text-secondary: #93c5fd;
-  --text-muted: #60a5fa;
+  --bg-input: #0d121c;
+  --border-main: rgba(255, 255, 255, 0.08);
+  --border-active: rgba(96, 165, 250, 0.5);
+  --border-glow: rgba(255, 255, 255, 0.12);
+  --color-primary: #60a5fa;
+  --color-primary-dark: #2563eb;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
 }
-
-
 
 /* Reset & Base */
 *, *::before, *::after {
@@ -224,6 +223,12 @@ body {
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Custom Scrollbars */
@@ -237,88 +242,76 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--border-main);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--border-glow);
 }
 
 /* Base Headings */
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-heading);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
-/* Glassmorphism Panel styles */
+/* Focus visibility */
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Flat Surface Panels (keeps .glass-panel class name for compatibility) */
 .glass-panel {
   background: var(--bg-card);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border-main);
-  border-radius: 16px;
-  box-shadow: var(--shadow-lg);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  border-radius: 12px;
+  transition: border-color 0.15s var(--ease-ui), background-color 0.15s var(--ease-ui);
 }
 
 .glass-panel:hover {
-  border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: var(--shadow-lg), 0 4px 20px rgba(0, 242, 254, 0.02);
+  border-color: var(--border-glow);
 }
 
 .glass-panel-glow:hover {
   border-color: var(--border-active);
-  box-shadow: var(--shadow-lg), var(--glow-cyan);
 }
 
-/* Pulse Glows */
-.pulse-green {
-  box-shadow: var(--glow-success);
-  animation: pulse-success-anim 2s infinite alternate;
-}
-
-.pulse-red {
-  box-shadow: var(--glow-error);
-  animation: pulse-error-anim 2s infinite alternate;
-}
-
+/* Flat status dot classes (no looping glow animation) */
+.pulse-green,
+.pulse-red,
 .pulse-cyan {
-  box-shadow: var(--glow-cyan);
-  animation: pulse-cyan-anim 2s infinite alternate;
+  box-shadow: none;
+  animation: none;
 }
 
-@keyframes pulse-success-anim {
-  0% { box-shadow: 0 0 8px rgba(16, 185, 129, 0.2); }
-  100% { box-shadow: 0 0 16px rgba(16, 185, 129, 0.6); }
+/* Spinner keyframes (used by loading RefreshCw icons across the app) */
+@keyframes spin-anim {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
-@keyframes pulse-error-anim {
-  0% { box-shadow: 0 0 8px rgba(239, 68, 68, 0.2); }
-  100% { box-shadow: 0 0 16px rgba(239, 68, 68, 0.6); }
+.spin-anim {
+  animation: spin-anim 0.9s linear infinite;
 }
 
-@keyframes pulse-cyan-anim {
-  0% { box-shadow: 0 0 8px rgba(0, 242, 254, 0.2); }
-  100% { box-shadow: 0 0 16px rgba(0, 242, 254, 0.6); }
-}
-
-/* Flex & Grid layouts */
+/* Grid layout */
 .dashboard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
   margin-bottom: 24px;
 }
 
-/* Animations */
+/* One restrained entrance animation */
 .animate-fade-in {
-  animation: fadeIn 0.4s ease-out forwards;
+  animation: fadeIn 0.2s var(--ease-ui) forwards;
 }
 
 .animate-slide-up {
-  animation: slideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: slideUp 0.25s var(--ease-ui) forwards;
 }
 
 @keyframes fadeIn {
@@ -329,7 +322,7 @@ h1, h2, h3, h4, h5, h6 {
 @keyframes slideUp {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -337,64 +330,67 @@ h1, h2, h3, h4, h5, h6 {
   }
 }
 
-/* Interactive elements */
+/* Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-radius: 8px;
   font-family: var(--font-sans);
   font-weight: 500;
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.15s var(--ease-ui), border-color 0.15s var(--ease-ui), color 0.15s var(--ease-ui), transform 0.1s var(--ease-ui);
   border: 1px solid transparent;
 }
 
+.btn:active {
+  transform: scale(0.98);
+}
+
 .btn-primary {
-  background: linear-gradient(135deg, #00f2fe 0%, #4facfe 100%);
-  color: #060913;
-  box-shadow: 0 4px 14px rgba(0, 242, 254, 0.3);
+  background: var(--text-primary);
+  color: var(--bg-base);
+  border-color: transparent;
 }
 
 .btn-primary:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(0, 242, 254, 0.4), var(--glow-cyan);
-}
-
-.btn-primary:active {
-  transform: translateY(1px);
+  opacity: 0.9;
 }
 
 .btn-secondary {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-hover);
   color: var(--text-primary);
   border-color: var(--border-main);
 }
 
 .btn-secondary:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.15);
+  border-color: var(--border-glow);
+  background: rgba(255, 255, 255, 0.06);
 }
 
+[data-theme="light"] .btn-secondary:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+/* Inputs */
 .input-field {
   width: 100%;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: var(--bg-input);
   border: 1px solid var(--border-main);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
-  transition: all 0.2s ease;
+  font-size: 13px;
+  transition: border-color 0.15s var(--ease-ui);
 }
 
 .input-field:focus {
   outline: none;
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px rgba(0, 242, 254, 0.15);
 }
 
 .input-field::placeholder {
@@ -407,23 +403,23 @@ h1, h2, h3, h4, h5, h6 {
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 9999px;
+  border-radius: 6px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   font-family: var(--font-mono);
-  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
 }
 
 .badge-2xx {
-  background: rgba(16, 185, 129, 0.1);
+  background: rgba(34, 197, 94, 0.1);
   color: var(--color-success);
-  border: 1px solid rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(34, 197, 94, 0.2);
 }
 
 .badge-4xx {
-  background: rgba(245, 158, 11, 0.1);
+  background: rgba(234, 179, 8, 0.1);
   color: var(--color-warning);
-  border: 1px solid rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(234, 179, 8, 0.2);
 }
 
 .badge-5xx {
@@ -433,23 +429,24 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .badge-method {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-hover);
   color: var(--text-secondary);
   border: 1px solid var(--border-main);
 }
 
-/* Tab Active states */
+/* Navigation links */
 .tab-link {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: 8px;
   color: var(--text-secondary);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
-  transition: all 0.2s ease;
+  transition: background-color 0.15s var(--ease-ui), color 0.15s var(--ease-ui);
   cursor: pointer;
 }
 
@@ -459,15 +456,12 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .tab-link.active {
-  background: rgba(0, 242, 254, 0.06);
-  color: var(--color-primary);
-  border-left: 3px solid var(--color-primary);
-  padding-left: 13px;
-  box-shadow: inset 4px 0 10px rgba(0, 242, 254, 0.02);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-main);
 }
 
-/* ─── RESPONSIVE LAYOUT & MOBILE DRAWER STYLES ───────────────────────────────── */
-
+/* Layout shell */
 .app-wrapper {
   display: flex;
   min-height: 100vh;
@@ -480,7 +474,7 @@ h1, h2, h3, h4, h5, h6 {
   display: none;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 18px;
+  padding: 12px 16px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border-main);
   position: sticky;
@@ -492,16 +486,12 @@ h1, h2, h3, h4, h5, h6 {
 .sidebar-backdrop {
   display: none;
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(4px);
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
   z-index: 99;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s ease;
+  transition: opacity 0.2s var(--ease-ui);
 }
 
 .sidebar-backdrop.active {
@@ -520,17 +510,16 @@ h1, h2, h3, h4, h5, h6 {
   bottom: 0;
   left: 0;
   z-index: 100;
-  padding: 24px 16px;
-  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  padding: 20px 16px;
+  transition: width 0.2s var(--ease-ui), transform 0.2s var(--ease-ui);
   overflow: hidden;
 }
 
 .sidebar-container.collapsed {
   width: var(--sidebar-collapsed-width);
-  padding: 24px 10px;
+  padding: 20px 8px;
 }
 
-/* Hide text labels and badges when collapsed */
 .sidebar-container.collapsed .sidebar-text,
 .sidebar-container.collapsed .nav-section-badge,
 .sidebar-container.collapsed .nav-section-chevron,
@@ -543,10 +532,8 @@ h1, h2, h3, h4, h5, h6 {
   max-width: 0;
   overflow: hidden;
   pointer-events: none;
-  transition: opacity 0.2s ease, max-width 0.3s ease;
 }
 
-/* Visible state transition (expand) */
 .sidebar-text,
 .sidebar-brand-name,
 .sidebar-brand-badge,
@@ -556,18 +543,17 @@ h1, h2, h3, h4, h5, h6 {
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 0.2s ease, max-width 0.3s ease;
+  transition: opacity 0.15s var(--ease-ui), max-width 0.2s var(--ease-ui);
 }
-
 
 .sidebar-container.collapsed .tab-link {
   justify-content: center;
-  padding: 10px 0;
+  padding: 0;
 }
 
 .sidebar-container.collapsed .nav-section-header {
   justify-content: center;
-  padding: 10px 0;
+  padding: 8px 0;
 }
 
 .sidebar-container.collapsed .nav-section-body {
@@ -575,13 +561,12 @@ h1, h2, h3, h4, h5, h6 {
   align-items: center;
 }
 
-/* Sidebar collapse toggle button */
 .sidebar-collapse-btn {
   position: absolute;
   top: 20px;
-  right: -13px;
-  width: 26px;
-  height: 26px;
+  right: -12px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--bg-card);
   border: 1px solid var(--border-main);
@@ -591,14 +576,12 @@ h1, h2, h3, h4, h5, h6 {
   justify-content: center;
   cursor: pointer;
   z-index: 101;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.35);
-  transition: background 0.2s ease, color 0.2s ease, transform 0.3s ease, box-shadow 0.2s ease;
+  transition: background-color 0.15s var(--ease-ui), color 0.15s var(--ease-ui), transform 0.2s var(--ease-ui);
 }
 
 .sidebar-collapse-btn:hover {
-  background: var(--color-primary);
-  color: #060913;
-  box-shadow: 0 0 12px rgba(0,242,254,0.4);
+  background: var(--bg-panel);
+  color: var(--text-primary);
 }
 
 .sidebar-collapse-btn.collapsed {
@@ -613,14 +596,13 @@ h1, h2, h3, h4, h5, h6 {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1), padding 0.3s ease;
+  transition: margin-left 0.2s var(--ease-ui);
 }
 
 .main-content-frame.sidebar-collapsed {
   margin-left: var(--sidebar-collapsed-width);
 }
 
-/* Tablet & Mobile Media Queries */
 @media (max-width: 1024px) {
   .mobile-nav-bar {
     display: flex;
@@ -632,7 +614,7 @@ h1, h2, h3, h4, h5, h6 {
 
   .sidebar-container {
     transform: translateX(-100%);
-    box-shadow: 10px 0 30px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow-lg);
   }
 
   .sidebar-container.mobile-open {
@@ -665,16 +647,16 @@ h1, h2, h3, h4, h5, h6 {
   }
 }
 
-/* ─── COLLAPSIBLE SIDEBAR SECTION STYLES ───────────────────────────────── */
+/* Collapsible sidebar sections */
 .nav-section-group {
-  margin-bottom: 8px;
+  margin-bottom: 16px;
   display: flex;
   flex-direction: column;
 }
 
 .nav-section-header {
   width: 100%;
-  padding: 10px 10px 8px 10px;
+  padding: 4px 12px 8px 12px;
   background: transparent;
   border: none;
   display: flex;
@@ -682,65 +664,53 @@ h1, h2, h3, h4, h5, h6 {
   justify-content: space-between;
   cursor: pointer;
   user-select: none;
-  border-radius: 8px;
-  transition: background 0.2s ease;
+  border-radius: 6px;
+  transition: background-color 0.15s var(--ease-ui);
 }
 
 .nav-section-header:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-:root[data-theme="light"] .nav-section-header:hover {
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--bg-hover);
 }
 
 .nav-section-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .nav-section-badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 12px;
-  background: var(--bg-input);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  border: 1px solid var(--border-main);
 }
 
 .nav-section-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   padding-top: 4px;
-  padding-left: 4px;
 }
 
 .nav-section-chevron {
   color: var(--text-muted);
-  transition: transform 0.2s ease, color 0.2s ease;
+  transition: transform 0.15s var(--ease-ui), color 0.15s var(--ease-ui);
 }
 
 .nav-section-header:hover .nav-section-chevron {
   color: var(--text-primary);
 }
 
-/* ── URL Monitor responsive layout ──────────────────────────────────────────
-   Stack sidebar above detail panel on narrow screens                        */
 @media (max-width: 900px) {
   .url-monitor-grid {
     grid-template-columns: 1fr !important;
   }
 }
 
-/* Long monitor names: wrap gracefully instead of overflowing */
 .monitor-name {
   word-break: break-word;
   overflow-wrap: anywhere;
