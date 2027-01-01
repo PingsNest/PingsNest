@@ -54,6 +54,66 @@ export async function saveSMTPConfig(cfg) {
         cfg.recipientEmails,
     ]);
 }
+export function maskDestination(raw) {
+    const val = String(raw || '').trim();
+    if (!val)
+        return '';
+    if (/^https?:\/\//i.test(val)) {
+        try {
+            const u = new URL(val);
+            return `${u.origin}${u.pathname ? '/…' : ''}`;
+        }
+        catch {
+            return 'URL (masked)';
+        }
+    }
+    if (val.startsWith('SMTP:'))
+        return val;
+    if (val.length > 8)
+        return `…${val.slice(-4)}`;
+    return '…';
+}
+export function resolvePagerDutyTarget(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        throw new Error('PagerDuty routing key is required.');
+    }
+    if (!/^https?:\/\//i.test(trimmed)) {
+        return { targetUrl: 'https://events.pagerduty.com/v2/enqueue', routingKey: trimmed };
+    }
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    }
+    catch {
+        throw new Error('Invalid PagerDuty URL.');
+    }
+    const keyFromQuery = parsed.searchParams.get('routing_key')?.trim();
+    if (keyFromQuery) {
+        parsed.searchParams.delete('routing_key');
+        return { targetUrl: parsed.toString(), routingKey: keyFromQuery };
+    }
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments[segments.length - 1] || '';
+    if (!last || last.toLowerCase() === 'enqueue') {
+        throw new Error('PagerDuty Events v2 requires a routing key (paste your integration routing key instead of the bare enqueue URL).');
+    }
+    return { targetUrl: trimmed, routingKey: last };
+}
+function normalizeSmtpPort(port) {
+    if (port === undefined || port === null || port === '')
+        return 587;
+    const parsed = typeof port === 'number' ? port : Number.parseInt(String(port), 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        throw new Error('SMTP port must be an integer between 1 and 65535.');
+    }
+    return parsed;
+}
+function normalizeSmtpSecurity(security) {
+    if (security === 'none' || security === 'tls' || security === 'ssl')
+        return security;
+    return 'tls';
+}
 export async function sendEmailViaSMTP(subject, htmlBody, cfgOverride) {
     const cfg = cfgOverride || await loadSMTPConfig();
     if (!cfg.host || !cfg.fromEmail || !cfg.recipientEmails) {
@@ -63,10 +123,14 @@ export async function sendEmailViaSMTP(subject, htmlBody, cfgOverride) {
     if (recipients.length === 0) {
         throw new Error('No recipient email addresses specified for SMTP.');
     }
+    const port = normalizeSmtpPort(cfg.port);
+    const security = normalizeSmtpSecurity(cfg.security);
     const transporter = nodemailer.createTransport({
-        host: cfg.host,
-        port: cfg.port,
-        secure: cfg.security === 'ssl',
+        host: cfg.host.trim(),
+        port,
+        secure: security === 'ssl',
+        ...(security === 'tls' ? { requireTLS: true } : {}),
+        ...(security === 'none' ? { ignoreTLS: true } : {}),
         ...(cfg.username
             ? { auth: { user: cfg.username, pass: cfg.password || '' } }
             : {}),
@@ -75,11 +139,14 @@ export async function sendEmailViaSMTP(subject, htmlBody, cfgOverride) {
         },
     });
     const info = await transporter.sendMail({
-        from: cfg.fromEmail,
+        from: cfg.fromEmail.trim(),
         to: recipients.join(', '),
         subject,
         html: htmlBody,
     });
+    if (Array.isArray(info.rejected) && info.rejected.length > 0) {
+        throw new Error(`SMTP rejected recipient(s): ${info.rejected.map(String).join(', ')}`);
+    }
     return { success: true, messageId: info.messageId };
 }
 // ─── Webhook Channels (Slack, Microsoft Teams, PagerDuty, Custom) ───────────
@@ -119,7 +186,7 @@ export async function saveWebhookChannelsConfig(cfg) {
 export async function logAlertDispatch(item) {
     try {
         const id = `disp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        await query(`INSERT INTO alert_dispatch_history (id, module, severity, destination, title, message, status, "rawPayload", "httpStatus", "dispatchedAt")
+        await query(`INSERT INTO alert_dispatch_history (id, module, severity, destination, title, message, status, "rawPayload", "httpStatus", timestamp)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())`, [
             id,
             item.module,
@@ -132,11 +199,16 @@ export async function logAlertDispatch(item) {
             item.httpStatus ?? null,
         ]);
     }
-    catch { }
+    catch (err) {
+        console.error('[Alert Dispatch Log Error]:', err);
+    }
 }
 export async function getAlertDispatchHistory(limit = 50) {
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
-    const { rows } = await query(`SELECT * FROM alert_dispatch_history ORDER BY "dispatchedAt" DESC LIMIT $1`, [safeLimit]);
+    const { rows } = await query(`SELECT id, module, severity, destination, title, message, status, "rawPayload", "httpStatus", timestamp AS "dispatchedAt"
+     FROM alert_dispatch_history
+     ORDER BY timestamp DESC
+     LIMIT $1`, [safeLimit]);
     return rows;
 }
 // ─── Unified URL Monitor Outage / Recovery / SSL Alert Dispatcher ─────────────
@@ -212,12 +284,10 @@ export async function dispatchUrlMonitorAlert(payload) {
                 };
             }
             else if (dest.type === 'pagerduty') {
-                const isRoutingKey = !targetUrl.startsWith('http');
-                const routingKey = isRoutingKey ? targetUrl : '';
-                if (isRoutingKey)
-                    targetUrl = 'https://events.pagerduty.com/v2/enqueue';
+                const pd = resolvePagerDutyTarget(targetUrl);
+                targetUrl = pd.targetUrl;
                 body = {
-                    routing_key: routingKey || 'default',
+                    routing_key: pd.routingKey,
                     event_action: isUp ? 'resolve' : 'trigger',
                     dedup_key: `pingsnest-url-${payload.targetId}`,
                     payload: {
@@ -253,7 +323,7 @@ export async function dispatchUrlMonitorAlert(payload) {
             await logAlertDispatch({
                 module: `URL Monitor (${payload.targetName})`,
                 severity: severity.toUpperCase(),
-                destination: `${dest.type.toUpperCase()}: ${targetUrl}`,
+                destination: `${dest.type.toUpperCase()}: ${maskDestination(targetUrl)}`,
                 title,
                 message: res.ok ? detailsText : `HTTP ${res.status}`,
                 status: res.ok ? 'DELIVERED' : 'FAILED',
@@ -264,7 +334,7 @@ export async function dispatchUrlMonitorAlert(payload) {
             await logAlertDispatch({
                 module: `URL Monitor (${payload.targetName})`,
                 severity: severity.toUpperCase(),
-                destination: `${dest.type.toUpperCase()}: ${dest.url}`,
+                destination: `${dest.type.toUpperCase()}: ${maskDestination(dest.url)}`,
                 title,
                 message: err?.message || 'Webhook dispatch failed',
                 status: 'FAILED',

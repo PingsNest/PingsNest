@@ -296,8 +296,8 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
     },
     {
       type: 'pagerduty',
-      label: 'PagerDuty Events v2 URL or routing key',
-      placeholder: 'https://events.pagerduty.com/v2/enqueue',
+      label: 'PagerDuty Events v2 routing key',
+      placeholder: '32-character integration routing key',
       value: pagerdutyUrl,
       onChange: setPagerdutyUrl,
       helper: 'Triggers on outage and resolves on recovery using Events API v2.',
@@ -308,7 +308,7 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
       placeholder: 'https://example.com/webhooks/pingsnest',
       value: customUrl,
       onChange: setCustomUrl,
-      helper: 'Receives JSON payloads on outage, recovery, and SSL warnings.',
+      helper: 'Receives JSON payloads on outage and recovery events.',
     },
   ];
 
@@ -433,7 +433,7 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
                 Notification channels
               </h3>
               <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-                All URL outage, recovery, and SSL expiry alerts route through these channels.
+                All URL outage and recovery alerts route through these channels.
               </p>
             </div>
             <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }} className="tabular-nums">
@@ -740,7 +740,14 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
                             <td style={{ padding: '10px 12px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {row.destination}
                             </td>
-                            <td style={{ padding: '10px 12px', color: 'var(--text-secondary)' }}>{row.title}</td>
+                            <td style={{ padding: '10px 12px', color: 'var(--text-secondary)', maxWidth: '340px' }}>
+                              <div>{row.title}</div>
+                              {!ok && row.message && (
+                                <div style={{ fontSize: '11px', color: 'var(--color-error)', marginTop: '2px', wordBreak: 'break-word' }}>
+                                  {row.httpStatus && !row.message.startsWith('HTTP ') ? `HTTP ${row.httpStatus}: ` : ''}{row.message}
+                                </div>
+                              )}
+                            </td>
                             <td style={{ padding: '10px 12px' }}>
                               <span className={ok ? 'badge badge-2xx' : 'badge badge-5xx'}>
                                 {ok ? 'Delivered' : 'Failed'}

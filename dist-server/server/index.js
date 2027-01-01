@@ -9,7 +9,7 @@ import PDFDocument from 'pdfkit';
 import crypto from 'crypto';
 import { cacheGet, cacheSet, getRedisStats } from './cache.js';
 import { query, initDb } from './db.js';
-import { dispatchUrlMonitorAlert, loadSMTPConfig, saveSMTPConfig, sendEmailViaSMTP, loadWebhookChannelsConfig, saveWebhookChannelsConfig, logAlertDispatch, getAlertDispatchHistory, } from './notifications.js';
+import { dispatchUrlMonitorAlert, loadSMTPConfig, saveSMTPConfig, sendEmailViaSMTP, loadWebhookChannelsConfig, saveWebhookChannelsConfig, logAlertDispatch, getAlertDispatchHistory, maskDestination, resolvePagerDutyTarget, } from './notifications.js';
 import { initWebSocketServer, broadcastUrlTargetPing, getClientCount } from './ws.js';
 import { metricsRegistry } from './metrics.js';
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
@@ -93,7 +93,7 @@ if (fs.existsSync(distPath)) {
 }
 // â”€â”€â”€ Cache TTL constants (seconds) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const TTL = { AUDIT_LOGS: 30 };
-// Bug 9 fix: alert dedup (5 min cooldown) prevents alert storms
+// ─── Webhook Channels Config Endpoints ──────────────────────────────────────
 app.get('/api/webhooks/config', requireAuth, requireAdmin, async (_req, res) => {
     try {
         const config = await loadWebhookChannelsConfig();
@@ -106,23 +106,42 @@ app.get('/api/webhooks/config', requireAuth, requireAdmin, async (_req, res) => 
 app.post('/api/webhooks/config', requireAuth, requireAdmin, async (req, res) => {
     try {
         const { slackUrl, teamsUrl, pagerdutyUrl, customUrl } = req.body;
+        for (const [label, candidate] of [
+            ['slackUrl', slackUrl],
+            ['teamsUrl', teamsUrl],
+            ['pagerdutyUrl', pagerdutyUrl],
+            ['customUrl', customUrl],
+        ]) {
+            if (candidate !== undefined && candidate !== null && typeof candidate !== 'string') {
+                return res.status(400).json({ error: `Invalid ${label}: must be a string` });
+            }
+        }
         for (const [label, candidate] of [['slackUrl', slackUrl], ['teamsUrl', teamsUrl], ['customUrl', customUrl]]) {
-            if (candidate && typeof candidate === 'string' && candidate.trim()) {
+            if (candidate && candidate.trim()) {
                 const c = await validateOutboundUrl(candidate.trim());
                 if (!c.ok)
                     return res.status(400).json({ error: `Invalid ${label}: ${c.error}` });
             }
         }
-        if (pagerdutyUrl && typeof pagerdutyUrl === 'string' && pagerdutyUrl.trim().startsWith('http')) {
-            const c = await validateOutboundUrl(pagerdutyUrl.trim());
-            if (!c.ok)
-                return res.status(400).json({ error: `Invalid pagerdutyUrl: ${c.error}` });
+        if (pagerdutyUrl && pagerdutyUrl.trim()) {
+            let pdTarget;
+            try {
+                pdTarget = resolvePagerDutyTarget(pagerdutyUrl);
+            }
+            catch (pdErr) {
+                return res.status(400).json({ error: pdErr.message });
+            }
+            if (pagerdutyUrl.trim().startsWith('http')) {
+                const c = await validateOutboundUrl(pdTarget.targetUrl);
+                if (!c.ok)
+                    return res.status(400).json({ error: `Invalid pagerdutyUrl: ${c.error}` });
+            }
         }
         await saveWebhookChannelsConfig({
-            slackUrl: slackUrl || '',
-            teamsUrl: teamsUrl || '',
-            pagerdutyUrl: pagerdutyUrl || '',
-            customUrl: customUrl || ''
+            slackUrl: (slackUrl || '').trim(),
+            teamsUrl: (teamsUrl || '').trim(),
+            pagerdutyUrl: (pagerdutyUrl || '').trim(),
+            customUrl: (customUrl || '').trim(),
         });
         res.json({ success: true, message: 'Webhook destination channels updated cleanly.' });
     }
@@ -132,105 +151,93 @@ app.post('/api/webhooks/config', requireAuth, requireAdmin, async (req, res) => 
 });
 app.post('/api/webhooks/test', requireAuth, requireAdmin, async (req, res) => {
     const { type, url } = req.body;
-    if (!url)
-        return res.status(400).json({ error: 'Webhook Endpoint URL required' });
-    const whCheck = await validateOutboundUrl(String(url));
-    if (!whCheck.ok)
-        return res.status(400).json({ error: whCheck.error });
+    if (typeof url !== 'string' || !url.trim()) {
+        return res.status(400).json({ error: 'Webhook endpoint URL or PagerDuty routing key is required.' });
+    }
+    const rawUrl = url.trim();
+    const normalizedType = typeof type === 'string' ? type.toLowerCase() : 'custom';
+    const channelName = normalizedType.toUpperCase();
+    let targetUrl = rawUrl;
+    let payload = {};
+    const timestamp = new Date().toISOString();
     try {
-        const channelName = (type || 'custom').toUpperCase();
-        let payload = {};
-        let targetUrl = url;
-        const textSummary = `ðŸŸ¢ [PingsNest Verification] ${channelName} Webhook Integration Verified!`;
-        if (type === 'slack') {
+        if (normalizedType === 'slack') {
             payload = {
-                type: 'message',
-                text: `ðŸŸ¢ *[PingsNest Verification]* Test Webhook Notification Received!`,
-                message: textSummary,
-                content: textSummary,
+                text: '[PingsNest Verification] Test webhook notification received.',
                 attachments: [
                     {
-                        color: '#34d399',
+                        color: '#22c55e',
                         title: 'PingsNest Webhook Channel Verified',
-                        text: 'Your Slack webhook endpoint is operating cleanly.'
-                    }
+                        text: `Your Slack webhook endpoint is active. (${timestamp})`,
+                    },
                 ],
-                blocks: [{
-                        type: 'section',
-                        text: { type: 'mrkdwn', text: `ðŸŸ¢ *PingsNest Webhook Channel Verified*\nYour Slack webhook endpoint is operating cleanly!\n*Timestamp:* ${new Date().toISOString()}` }
-                    }]
             };
         }
-        else if (type === 'msteams' || type === 'teams') {
+        else if (normalizedType === 'msteams' || normalizedType === 'teams') {
             payload = {
                 type: 'message',
-                text: textSummary,
-                message: textSummary,
-                content: textSummary,
                 attachments: [
                     {
-                        color: '#34d399',
-                        title: 'PingsNest Webhook Channel Verified',
-                        text: 'Your MS Teams webhook endpoint is operating cleanly.'
-                    }
+                        contentType: 'application/vnd.microsoft.card.adaptive',
+                        content: {
+                            $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+                            type: 'AdaptiveCard',
+                            version: '1.4',
+                            body: [
+                                { type: 'TextBlock', size: 'Medium', weight: 'Bolder', text: 'PingsNest Webhook Channel Verified' },
+                                { type: 'TextBlock', text: 'Your Microsoft Teams webhook endpoint is active.', wrap: true },
+                                {
+                                    type: 'FactSet',
+                                    facts: [
+                                        { title: 'Channel', value: 'Microsoft Teams' },
+                                        { title: 'Timestamp', value: timestamp },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
                 ],
-                '@type': 'MessageCard',
-                '@context': 'http://schema.org/extensions',
-                themeColor: '00FF00',
-                summary: 'PingsNest Webhook Verification',
-                sections: [{ activityTitle: 'ðŸŸ¢ PingsNest Webhook Verified', text: `MS Teams webhook integration active. ${new Date().toISOString()}` }]
             };
         }
-        else if (type === 'pagerduty') {
-            const routingKey = url.startsWith('http') ? (url.split('/').pop() || 'pd-integration-key') : url;
-            if (!url.startsWith('http')) {
-                targetUrl = 'https://events.pagerduty.com/v2/enqueue';
+        else if (normalizedType === 'pagerduty') {
+            let pd;
+            try {
+                pd = resolvePagerDutyTarget(rawUrl);
             }
+            catch (pdErr) {
+                return res.status(400).json({ error: pdErr.message });
+            }
+            targetUrl = pd.targetUrl;
             payload = {
-                type: 'message',
-                text: textSummary,
-                message: textSummary,
-                content: textSummary,
-                attachments: [
-                    {
-                        color: '#34d399',
-                        title: 'PingsNest Webhook Channel Verified',
-                        text: 'Your PagerDuty endpoint is operating cleanly.'
-                    }
-                ],
-                routing_key: routingKey,
+                routing_key: pd.routingKey,
                 event_action: 'trigger',
+                dedup_key: 'pingsnest-webhook-test',
                 payload: {
-                    summary: 'ðŸŸ¢ PingsNest Webhook Integration Verified',
-                    source: 'pingsnest-gateway-monitor',
+                    summary: '[PingsNest Verification] PagerDuty Events v2 integration verified',
+                    source: 'pingsnest-url-monitor',
                     severity: 'info',
-                    timestamp: new Date().toISOString()
-                }
+                    timestamp,
+                },
             };
         }
         else {
             payload = {
-                type: 'message',
-                text: 'ðŸŸ¢ [PingsNest Verification] Webhook Test Payload Delivered Successfully!',
-                message: 'ðŸŸ¢ [PingsNest Verification] Webhook Test Payload Delivered Successfully!',
-                content: 'ðŸŸ¢ [PingsNest Verification] Webhook Test Payload Delivered Successfully!',
-                attachments: [
-                    {
-                        color: '#34d399',
-                        title: 'PingsNest Webhook Channel Verified',
-                        text: 'Your custom HTTP webhook endpoint is operating cleanly and received the test payload.'
-                    }
-                ],
-                event: 'test_ping',
-                severity: 'INFO',
-                source: 'pingsnest-gateway-monitor',
-                timestamp: new Date().toISOString()
+                event: 'url_monitor.test',
+                severity: 'info',
+                title: 'PingsNest Webhook Channel Verified',
+                message: 'Your custom HTTP webhook endpoint received the test payload.',
+                source: 'pingsnest-url-monitor',
+                timestamp,
             };
         }
-        const response = await fetch(targetUrl, {
+        const whCheck = await validateOutboundUrl(targetUrl);
+        if (!whCheck.ok)
+            return res.status(400).json({ error: whCheck.error });
+        const response = await safeFetch(targetUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(8000),
         });
         let responseText = '';
         try {
@@ -241,32 +248,34 @@ app.post('/api/webhooks/test', requireAuth, requireAdmin, async (req, res) => {
         await logAlertDispatch({
             module: `Webhook (${channelName})`,
             severity: response.ok ? 'INFO' : 'WARNING',
-            destination: targetUrl,
+            destination: `${channelName}: ${maskDestination(targetUrl)}`,
             title: `${channelName} Webhook Test`,
             message: response.ok ? 'Webhook test payload delivered successfully' : `HTTP ${response.status}${errorDetail}`,
-            status: response.ok ? 'DELIVERED' : 'FAILED'
+            status: response.ok ? 'DELIVERED' : 'FAILED',
+            httpStatus: response.status,
         });
         if (response.ok) {
-            res.json({ success: true, message: `${channelName} Webhook test payload sent successfully!` });
+            res.json({ success: true, message: `${channelName} webhook test payload sent successfully.` });
         }
         else {
-            res.status(400).json({ error: `Webhook endpoint returned HTTP status ${response.status}${errorDetail}` });
+            res.status(400).json({ error: `Webhook endpoint returned HTTP ${response.status}${errorDetail}` });
         }
     }
     catch (err) {
         await logAlertDispatch({
-            module: 'Webhook',
+            module: `Webhook (${channelName})`,
             severity: 'CRITICAL',
-            destination: url || 'Webhook URL',
+            destination: `${channelName}: ${maskDestination(targetUrl)}`,
             title: 'Webhook Test Dispatch Failed',
-            message: err.message,
-            status: 'FAILED'
+            message: err?.message || 'Failed delivering test webhook payload',
+            status: 'FAILED',
+            httpStatus: 0,
         });
-        res.status(500).json({ error: err.message || 'Failed delivering test webhook payload' });
+        res.status(500).json({ error: err?.message || 'Failed delivering test webhook payload' });
     }
 });
-// â”€â”€â”€ Generic SMTP Config Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/alerts/dispatch-history', requireAuth, async (req, res) => {
+// ─── Generic SMTP Config Endpoints ──────────────────────────────────────────
+app.get('/api/alerts/dispatch-history', requireAuth, requireAdmin, async (req, res) => {
     try {
         const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
         const history = await getAlertDispatchHistory(limit);
@@ -288,19 +297,28 @@ app.get('/api/smtp/config', requireAuth, requireAdmin, async (_req, res) => {
 app.post('/api/smtp/config', requireAuth, requireAdmin, async (req, res) => {
     try {
         const { isEnabled, host, port, username, password, security, fromEmail, recipientEmails } = req.body;
+        const parsedPort = port === undefined || port === null || port === '' ? 587 : Number.parseInt(String(port), 10);
+        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+            return res.status(400).json({ error: 'SMTP port must be an integer between 1 and 65535.' });
+        }
+        const allowedSecurity = ['none', 'tls', 'ssl'];
+        const normalizedSecurity = security || 'tls';
+        if (!allowedSecurity.includes(normalizedSecurity)) {
+            return res.status(400).json({ error: 'Invalid SMTP security mode. Use none, tls, or ssl.' });
+        }
         const existingSmtp = await loadSMTPConfig();
-        const resolvedPassword = isMaskedOrEmpty(password) ? (existingSmtp.password || '') : password;
+        const resolvedPassword = isMaskedOrEmpty(password) ? (existingSmtp.password || '') : String(password);
         await saveSMTPConfig({
             isEnabled: !!isEnabled,
-            host: host || '',
-            port: parseInt(port || '587', 10),
-            username: username || '',
+            host: String(host || '').trim(),
+            port: parsedPort,
+            username: String(username || '').trim(),
             password: resolvedPassword,
-            security: security || 'tls',
-            fromEmail: fromEmail || '',
-            recipientEmails: recipientEmails || ''
+            security: normalizedSecurity,
+            fromEmail: String(fromEmail || '').trim(),
+            recipientEmails: String(recipientEmails || '').trim(),
         });
-        res.json({ success: true, message: 'Generic SMTP Mail Server configuration saved cleanly.' });
+        res.json({ success: true, message: 'SMTP mail server configuration saved cleanly.' });
     }
     catch (err) {
         res.status(500).json({ error: err.message });
@@ -308,47 +326,61 @@ app.post('/api/smtp/config', requireAuth, requireAdmin, async (req, res) => {
 });
 app.post('/api/smtp/test', requireAuth, requireAdmin, async (req, res) => {
     try {
-        const overrideCfg = req.body;
-        const result = await sendEmailViaSMTP('[TEST ALERT] PingsNest Generic SMTP Server Verification', `
+        const rawCfg = req.body || {};
+        const existingSmtp = await loadSMTPConfig();
+        const hasOverrideHost = typeof rawCfg.host === 'string' && rawCfg.host.trim().length > 0;
+        const testCfg = hasOverrideHost
+            ? {
+                isEnabled: true,
+                host: rawCfg.host.trim(),
+                port: rawCfg.port === undefined || rawCfg.port === null || rawCfg.port === '' ? 587 : Number.parseInt(String(rawCfg.port), 10),
+                username: String(rawCfg.username || '').trim(),
+                password: isMaskedOrEmpty(rawCfg.password) ? (existingSmtp.password || '') : String(rawCfg.password),
+                security: (['none', 'tls', 'ssl'].includes(rawCfg.security) ? rawCfg.security : 'tls'),
+                fromEmail: String(rawCfg.fromEmail || '').trim(),
+                recipientEmails: String(rawCfg.recipientEmails || '').trim(),
+            }
+            : existingSmtp;
+        const result = await sendEmailViaSMTP('[TEST ALERT] PingsNest SMTP Server Verification', `
         <div style="font-family: Arial, sans-serif; background-color: #0f172a; color: #f8fafc; padding: 24px; border-radius: 12px;">
-          <h2 style="color: #38bdf8; margin-top: 0;">ðŸŸ¢ Generic SMTP Mail Dispatcher Verified</h2>
+          <h2 style="color: #38bdf8; margin-top: 0;">SMTP Mail Dispatcher Verified</h2>
           <p style="font-size: 14px; color: #cbd5e1;">
-            Your Generic SMTP integration is active and operating cleanly!
+            Your SMTP integration is active and operating cleanly.
           </p>
           <div style="background: rgba(255,255,255,0.05); padding: 14px; border-radius: 8px; font-family: monospace; font-size: 12px; margin: 16px 0;">
             <strong>Test Timestamp:</strong> ${new Date().toISOString()}<br/>
-            <strong>SMTP Host:</strong> ${escapeHtml(overrideCfg?.host || 'Default')}:${escapeHtml(overrideCfg?.port || 587)}<br/>
-            <strong>From Email:</strong> ${escapeHtml(overrideCfg?.fromEmail || 'Default')}<br/>
-            <strong>Recipients:</strong> ${escapeHtml(overrideCfg?.recipientEmails || 'Default')}
+            <strong>SMTP Host:</strong> ${escapeHtml(testCfg.host || 'Default')}:${escapeHtml(testCfg.port || 587)}<br/>
+            <strong>From Email:</strong> ${escapeHtml(testCfg.fromEmail || 'Default')}<br/>
+            <strong>Recipients:</strong> ${escapeHtml(testCfg.recipientEmails || 'Default')}
           </div>
           <p style="font-size: 12px; color: #94a3b8;">
-            PingsNest will automatically route high-priority fleet alerts, latency spikes, and downtime alerts to these recipients.
+            PingsNest will automatically route URL outage and recovery alerts to these recipients.
           </p>
         </div>
-      `, overrideCfg?.host ? overrideCfg : undefined);
+      `, testCfg);
         await logAlertDispatch({
-            module: 'Generic SMTP',
+            module: 'SMTP',
             severity: 'INFO',
-            destination: overrideCfg?.recipientEmails || 'SMTP Recipients',
+            destination: `SMTP: ${testCfg.recipientEmails || 'Recipients'}`,
             title: 'SMTP Test Verification',
-            message: 'Test email dispatched successfully via SMTP',
-            status: 'DELIVERED'
+            message: `Test email dispatched successfully (MessageId: ${result.messageId || 'OK'})`,
+            status: 'DELIVERED',
         });
         res.json({ success: true, message: `SMTP test email sent successfully! MessageId: ${result.messageId || 'OK'}` });
     }
     catch (err) {
         await logAlertDispatch({
-            module: 'Generic SMTP',
+            module: 'SMTP',
             severity: 'CRITICAL',
-            destination: 'SMTP Email',
+            destination: 'SMTP',
             title: 'SMTP Test Dispatch Failed',
-            message: err.message,
-            status: 'FAILED'
+            message: err?.message || 'Failed sending SMTP test email',
+            status: 'FAILED',
         });
-        res.status(500).json({ error: err.message || 'Failed sending SMTP test email' });
+        res.status(500).json({ error: err?.message || 'Failed sending SMTP test email' });
     }
 });
-// â”€â”€â”€ AWS SES Config Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── URL Monitor Targets ────────────────────────────────────────────────────
 const TARGETS_PATH = fs.existsSync('/app/credentials')
     ? '/app/credentials/url_targets.json'
     : path.join(process.cwd(), 'url_targets.json');
