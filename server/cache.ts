@@ -1,4 +1,5 @@
 import { Redis } from 'ioredis';
+import { sanitizeLogValue } from './security.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
@@ -44,7 +45,7 @@ export async function cacheGet<T = any>(key: string): Promise<T | null> {
     if (!c || !connected) return null;
     const val = await c.get(key);
     if (!val) return null;
-    console.log(`[Cache] HIT  ${key}`);
+    console.log(`[Cache] HIT  ${sanitizeLogValue(key)}`);
     return JSON.parse(val) as T;
   } catch {
     return null;
@@ -56,7 +57,7 @@ export async function cacheSet(key: string, value: any, ttlSeconds: number): Pro
     const c = getClient();
     if (!c || !connected) return;
     await c.set(key, JSON.stringify(value), 'EX', ttlSeconds);
-    console.log(`[Cache] SET  ${key}  (TTL ${ttlSeconds}s)`);
+    console.log(`[Cache] SET  ${sanitizeLogValue(key)}  (TTL ${ttlSeconds}s)`);
   } catch {
     // Silently fail — app continues without caching
   }
@@ -67,7 +68,7 @@ export async function cacheDel(key: string): Promise<void> {
     const c = getClient();
     if (!c || !connected) return;
     await c.del(key);
-    console.log(`[Cache] DEL  ${key}`);
+    console.log(`[Cache] DEL  ${sanitizeLogValue(key)}`);
   } catch {}
 }
 
@@ -84,7 +85,7 @@ export async function cacheDelPattern(pattern: string): Promise<void> {
       keys.push(...batch);
     } while (cursor !== '0');
     if (keys.length > 0) await c.del(...keys);
-    console.log(`[Cache] SCAN DEL  ${pattern}  (${keys.length} keys)`);
+    console.log(`[Cache] SCAN DEL  ${sanitizeLogValue(pattern)}  (${keys.length} keys)`);
   } catch {}
 }
 

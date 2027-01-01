@@ -58,7 +58,8 @@ class PrometheusRegistry {
         const keys = Object.keys(labels).sort();
         if (keys.length === 0)
             return '';
-        const parts = keys.map(k => `${k}="${String(labels[k]).replace(/"/g, '\\"')}"`);
+        const escapeLabelValue = (val) => String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+        const parts = keys.map(k => `${k}="${escapeLabelValue(labels[k])}"`);
         return `{${parts.join(',')}}`;
     }
     toPrometheusFormat() {

@@ -2,8 +2,7 @@ import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
 
-// ─── Password Hashing (per-user salted scrypt + optional legacy SHA-256) ────
-const LEGACY_AUTH_SALT = process.env.LEGACY_AUTH_SALT || '';
+// ─── Password Hashing (per-user salted scrypt) ───────────────────────────────
 const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString('hex'));
 
 export function hashPassword(password: string): string {
@@ -25,14 +24,7 @@ export function verifyPassword(password: string, storedHash: string): { valid: b
     return { valid: crypto.timingSafeEqual(derived, expected), needsRehash: false };
   }
 
-  // Legacy SHA-256 compatibility (only when LEGACY_AUTH_SALT is explicitly set; auto-upgraded on login)
-  if (!LEGACY_AUTH_SALT) return { valid: false, needsRehash: false };
-  const legacyHash = crypto.createHash('sha256').update(password + LEGACY_AUTH_SALT).digest('hex');
-  const a = Buffer.from(legacyHash, 'hex');
-  const b = Buffer.from(storedHash, 'hex');
-  if (a.length !== b.length) return { valid: false, needsRehash: false };
-  const valid = crypto.timingSafeEqual(a, b);
-  return { valid, needsRehash: valid };
+  return { valid: false, needsRehash: false };
 }
 
 /** Runs a constant-cost scrypt comparison when a username does not exist to prevent timing enumeration. */
@@ -52,6 +44,11 @@ export function escapeHtml(input: unknown): string {
 
 export function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Strips CR/LF/control characters before interpolating dynamic values into log lines. */
+export function sanitizeLogValue(input: unknown): string {
+  return String(input ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim();
 }
 
 // ─── Secret Masking ───────────────────────────────────────────────────────────
@@ -108,16 +105,19 @@ const BLOCKED_OUTBOUND_HEADERS = new Set([
   'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'cookie'
 ]);
 
+const BLOCKED_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function sanitizeCustomHeaders(rawHeaders: Record<string, unknown>): Record<string, string> {
-  const clean: Record<string, string> = {};
+  const clean: Record<string, string> = Object.create(null);
   if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) return clean;
   for (const [k, v] of Object.entries(rawHeaders)) {
     const key = String(k).trim();
-    if (!key || BLOCKED_OUTBOUND_HEADERS.has(key.toLowerCase())) continue;
+    const lowerKey = key.toLowerCase();
+    if (!key || BLOCKED_OUTBOUND_HEADERS.has(lowerKey) || BLOCKED_PROTOTYPE_KEYS.has(lowerKey)) continue;
     if (/[\r\n]/.test(key)) continue;
     const val = String(v ?? '');
     if (/[\r\n]/.test(val)) continue;
-    clean[key] = val;
+    Object.defineProperty(clean, key, { value: val, enumerable: true, writable: true, configurable: true });
   }
   return clean;
 }
@@ -232,15 +232,15 @@ export async function safeFetch(url: string, init: RequestInit = {}, maxRedirect
   let currentUrl = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const check = await validateOutboundUrl(currentUrl);
-    if (!check.ok) {
-      throw new Error(`Blocked outbound URL: ${check.error}`);
+    if (!check.ok || !check.parsed) {
+      throw new Error(`Blocked outbound URL: ${check.error || 'Invalid URL'}`);
     }
-
-    const res = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    const safeUrl = check.parsed.toString();
+    const res = await fetch(safeUrl, { ...init, redirect: 'manual' });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
       if (!location) return res;
-      currentUrl = new URL(location, currentUrl).toString();
+      currentUrl = new URL(location, safeUrl).toString();
       // Drop sensitive headers & body on cross-origin redirect or 303
       if (res.status === 303 || hop > 0) {
         init = { ...init, method: 'GET', body: undefined };

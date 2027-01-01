@@ -6,6 +6,16 @@ import {
   Bell, Calendar, Folder, Eye, EyeOff
 } from 'lucide-react';
 
+function getSafeHttpHref(raw: string): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+  } catch {}
+  return undefined;
+}
+
 export interface SyntheticStep {
   id: string;
   name: string;
@@ -637,9 +647,12 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
       }
 
       const targetId = pdfTarget?.id || selectedTarget?.id;
+      if (pdfScope !== 'all' && !targetId) {
+        throw new Error('Select a monitor target first.');
+      }
       const endpoint = pdfScope === 'all'
         ? '/api/url-monitor/report/pdf-all'
-        : `/api/url-monitor/report/pdf/${targetId}`;
+        : `/api/url-monitor/report/pdf/${encodeURIComponent(String(targetId))}`;
 
       const tokenVal = localStorage.getItem('nova_auth_token') || token;
       const res = await fetch(endpoint, {
@@ -752,10 +765,11 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
   ), [targets, searchQuery]);
 
   const groupedTargets: Record<string, UrlTarget[]> = useMemo(() => {
-    const map: Record<string, UrlTarget[]> = {};
+    const map: Record<string, UrlTarget[]> = Object.create(null);
     filteredTargets.forEach(t => {
-      const grp = t.group?.trim() || 'General';
-      if (!map[grp]) map[grp] = [];
+      const rawGrp = t.group?.trim() || 'General';
+      const grp = rawGrp === '__proto__' || rawGrp === 'constructor' || rawGrp === 'prototype' ? 'General' : rawGrp;
+      if (!Object.prototype.hasOwnProperty.call(map, grp)) map[grp] = [];
       map[grp].push(t);
     });
     return map;
@@ -1652,14 +1666,23 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
                     <h2 style={{ fontSize: '22px', fontWeight: 600, color: 'var(--text-primary)', marginTop: '4px' }}>
                       {selectedTarget.name}
                     </h2>
-                    <a
-                      href={selectedTarget.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ fontSize: '13px', color: 'var(--color-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', marginTop: '4px' }}
-                    >
-                      {selectedTarget.url} <ExternalLink size={12} />
-                    </a>
+                    {(() => {
+                      const safeHref = getSafeHttpHref(selectedTarget.url);
+                      return safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontSize: '13px', color: 'var(--color-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', marginTop: '4px' }}
+                        >
+                          {selectedTarget.url} <ExternalLink size={12} />
+                        </a>
+                      ) : (
+                        <span style={{ fontSize: '13px', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
+                          {selectedTarget.url}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

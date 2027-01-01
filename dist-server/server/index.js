@@ -4,7 +4,7 @@ import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import https from 'https';
+import tls from 'tls';
 import PDFDocument from 'pdfkit';
 import crypto from 'crypto';
 import { cacheGet, cacheSet, getRedisStats } from './cache.js';
@@ -14,7 +14,7 @@ import { initWebSocketServer, broadcastUrlTargetPing, getClientCount } from './w
 import { metricsRegistry } from './metrics.js';
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { rateLimiterMiddleware } from './middleware/rateLimiter.js';
-import { hashPassword, verifyPassword, dummyPasswordVerify, escapeHtml, escapeRegExp, MASKED_SECRET, isMaskedOrEmpty, validateOutboundUrl, safeFetch, readBodyWithLimit, sanitizeCustomHeaders, validateLogoUrl, checkLoginRateLimit, recordLoginFailure, clearLoginFailures, redactConnectionUri } from './security.js';
+import { hashPassword, verifyPassword, dummyPasswordVerify, escapeHtml, escapeRegExp, sanitizeLogValue, MASKED_SECRET, isMaskedOrEmpty, validateOutboundUrl, safeFetch, readBodyWithLimit, sanitizeCustomHeaders, validateLogoUrl, checkLoginRateLimit, recordLoginFailure, clearLoginFailures, redactConnectionUri } from './security.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
@@ -543,24 +543,33 @@ function getCertificateDetails(urlStr) {
                 if (cached && (Date.now() - cached.fetchedAt) < CERT_CACHE_TTL_MS) {
                     return resolve({ expiry: cached.expiry, issuer: cached.issuer });
                 }
-                const req = https.request({ hostname: parsed.hostname, port: Number(parsed.port) || 443, method: 'GET', rejectUnauthorized: false, agent: false, timeout: 5000 }, (res) => {
-                    const socket = res.socket;
-                    if (socket && typeof socket.getPeerCertificate === 'function') {
+                // Metadata-only TLS handshake so expired/self-signed certs can still be inspected
+                // without sending any HTTP request or reading application data.
+                const socket = tls.connect({
+                    host: parsed.hostname,
+                    port: Number(parsed.port) || 443,
+                    servername: parsed.hostname,
+                    rejectUnauthorized: false,
+                    timeout: 5000,
+                }, () => {
+                    try {
                         const cert = socket.getPeerCertificate();
-                        if (cert) {
+                        if (cert && Object.keys(cert).length > 0) {
                             const expiry = cert.valid_to ? new Date(cert.valid_to) : null;
                             const rawIssuer = cert.issuer ? (cert.issuer.O || cert.issuer.CN || 'Verified SSL Authority') : null;
                             const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer ? String(rawIssuer) : null);
                             _certCache.set(cacheKey, { expiry, issuer, fetchedAt: Date.now() });
+                            socket.destroy();
                             resolve({ expiry, issuer });
                             return;
                         }
                     }
+                    catch { }
+                    socket.destroy();
                     resolve({ expiry: null, issuer: null });
                 });
-                req.on('error', () => resolve({ expiry: null, issuer: null }));
-                req.on('timeout', () => { req.destroy(); resolve({ expiry: null, issuer: null }); });
-                req.end();
+                socket.on('error', () => { socket.destroy(); resolve({ expiry: null, issuer: null }); });
+                socket.on('timeout', () => { socket.destroy(); resolve({ expiry: null, issuer: null }); });
             }).catch(() => resolve({ expiry: null, issuer: null }));
             return;
         }
@@ -596,7 +605,8 @@ async function pingTarget(target) {
         // Multi-step scenario engine
         const stepResults = [];
         let scenarioUp = true;
-        const contextVars = {};
+        const contextVars = new Map();
+        const BLOCKED_VAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
         for (let i = 0; i < target.steps.length; i++) {
             const step = target.steps[i];
             const stepStartTime = Date.now();
@@ -604,7 +614,7 @@ async function pingTarget(target) {
             let stepBody = step.body || '';
             let stepHeaders = step.headers || '';
             // Interpolate context variables e.g. {{token}} safely (escape regex metacharacters)
-            for (const [k, v] of Object.entries(contextVars)) {
+            for (const [k, v] of contextVars.entries()) {
                 const re = new RegExp(`{{\\s*${escapeRegExp(k)}\\s*}}`, 'g');
                 stepUrl = stepUrl.replace(re, () => v);
                 stepBody = stepBody.replace(re, () => v);
@@ -653,11 +663,15 @@ async function pingTarget(target) {
                         stepStatusText = `Assertion failed: missing pattern "${step.assertionPattern}"`;
                     }
                 }
-                // Variable extraction
-                if (step.extractVar && resJson && typeof resJson === 'object') {
-                    const extractedVal = resJson[step.extractVar] || resJson.data?.[step.extractVar] || resJson.token || resJson.access_token;
-                    if (extractedVal) {
-                        contextVars[step.extractVar] = String(extractedVal);
+                // Variable extraction (use Map + block prototype keys)
+                if (step.extractVar && typeof step.extractVar === 'string' && !BLOCKED_VAR_KEYS.has(step.extractVar) && resJson && typeof resJson === 'object') {
+                    const ownVal = Object.prototype.hasOwnProperty.call(resJson, step.extractVar) ? resJson[step.extractVar] : undefined;
+                    const dataVal = resJson.data && typeof resJson.data === 'object' && Object.prototype.hasOwnProperty.call(resJson.data, step.extractVar)
+                        ? resJson.data[step.extractVar]
+                        : undefined;
+                    const extractedVal = ownVal ?? dataVal ?? resJson.token ?? resJson.access_token;
+                    if (extractedVal !== undefined && extractedVal !== null) {
+                        contextVars.set(step.extractVar, String(extractedVal));
                     }
                 }
             }
@@ -787,7 +801,7 @@ async function pingTarget(target) {
             const incidentId = `inc-${crypto.randomUUID()}`;
             await query(`INSERT INTO url_incidents (id, "targetId", "targetName", "targetUrl", "startedAt", "statusCode", "errorReason", "isResolved")
          VALUES ($1, $2, $3, $4, NOW(), $5, $6, false)`, [incidentId, target.id, target.name, target.url, statusCode, statusText]);
-            console.log(`[URL Outage] Incident ${incidentId} logged for ${target.name} (${statusCode})`);
+            console.log(`[URL Outage] Incident ${sanitizeLogValue(incidentId)} logged for ${sanitizeLogValue(target.name)} (${statusCode})`);
             // Dispatch Outage Alert to ALL configured Notification Channels & Audit Log
             await dispatchUrlMonitorAlert({
                 targetId: target.id,
@@ -803,7 +817,7 @@ async function pingTarget(target) {
             const inc = openIncidents[0];
             const { rows: updateRows } = await query(`UPDATE url_incidents SET "endedAt" = NOW(), "durationSec" = GREATEST(1, EXTRACT(EPOCH FROM (NOW() - "startedAt"))::int), "isResolved" = true WHERE id = $1 RETURNING "durationSec"`, [inc.id]);
             const durationSec = updateRows[0]?.durationSec || 0;
-            console.log(`[URL Outage] Incident ${inc.id} resolved for ${target.name} (Duration: ${durationSec}s)`);
+            console.log(`[URL Outage] Incident ${sanitizeLogValue(inc.id)} resolved for ${sanitizeLogValue(target.name)} (Duration: ${durationSec}s)`);
             // Dispatch Recovery Alert to ALL configured Notification Channels & Audit Log
             await dispatchUrlMonitorAlert({
                 targetId: target.id,
@@ -829,7 +843,7 @@ async function pingTargetWithRetries(target) {
     let attempt = 0;
     while (!result.isUp && attempt < maxRetries) {
         attempt++;
-        console.log(`[URL Monitor] Retry ${attempt}/${maxRetries} for ${target.name} in ${target.retryInterval}sâ€¦`);
+        console.log(`[URL Monitor] Retry ${attempt}/${maxRetries} for ${sanitizeLogValue(target.name)} in ${Number(target.retryInterval) || 60}s...`);
         await new Promise(r => setTimeout(r, retryIntervalMs));
         // Fetch only the one target we care about instead of a full loadTargets() scan
         try {
@@ -1583,10 +1597,11 @@ app.delete('/api/url-monitor/maintenance/:id', requireAuth, requireOperator, asy
 });
 // Helper: Generate crisp, vector SVG status badge
 function generateSvgBadge(label, value, colorHex) {
-    const cleanLabel = String(label).replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const cleanValue = String(value).replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const labelLen = cleanLabel.length;
-    const valueLen = cleanValue.length;
+    const cleanLabel = escapeHtml(label);
+    const cleanValue = escapeHtml(value);
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(colorHex) ? colorHex : '#555';
+    const labelLen = String(label ?? '').length;
+    const valueLen = String(value ?? '').length;
     const labelWidth = Math.max(38, Math.round(labelLen * 6.6 + 12));
     const valueWidth = Math.max(38, Math.round(valueLen * 6.6 + 12));
     const totalWidth = labelWidth + valueWidth;
@@ -1603,7 +1618,7 @@ function generateSvgBadge(label, value, colorHex) {
   </clipPath>
   <g clip-path="url(#r)">
     <rect width="${labelWidth}" height="20" fill="#555"/>
-    <rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${colorHex}"/>
+    <rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${safeColor}"/>
     <rect width="${totalWidth}" height="20" fill="url(#s)"/>
   </g>
   <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">

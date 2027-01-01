@@ -18,14 +18,27 @@ export interface AssertionResult {
  * Checks for known catastrophic backtracking patterns (nested quantifiers).
  */
 export function isSafeRegexPattern(pattern: string): boolean {
-  if (!pattern || pattern.length > 200) return false;
-  // Disallow backreferences (can cause exponential backtracking)
+  if (!pattern || pattern.length > 150) return false;
+  // Disallow backreferences and lookarounds (can trigger exponential backtracking)
   if (/\\[1-9]/.test(pattern)) return false;
-  // Disallow nested/repeated quantifiers such as (a+)+, (a|b+)+, (.*a)*, ([a-z]+)+
+  if (/\(\?[=!<]/.test(pattern)) return false;
+  // Disallow nested groups altogether (prevents nested quantifier bypasses)
+  let depth = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === '\\') { i++; continue; }
+    if (pattern[i] === '(') {
+      depth++;
+      if (depth > 1) return false;
+    } else if (pattern[i] === ')') {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  if (depth !== 0) return false;
+  // Disallow repeated/adjacent quantifiers such as a++, a*+, a{1,2}+
   if (/(\+|\*|\{\d+,\d*?\})\s*(\+|\*|\{\d+,\d*?\})/.test(pattern)) return false;
-  if (/\([^)]*(\+|\*|\{\d+,\d*?\})[^)]*\)\s*(\+|\*|\{\d+,\d*?\})/.test(pattern)) return false;
-  // Disallow alternation inside a quantified group (classic (a|aa)+ ReDoS shape)
-  if (/\([^)]*\|[^)]*\)\s*(\+|\*|\{\d+,)/.test(pattern)) return false;
+  // Disallow quantified groups containing quantifiers or alternation
+  if (/\([^)]*(\+|\*|\{\d+,\d*?\}|\|)[^)]*\)\s*(\+|\*|\{\d+,\d*?\})/.test(pattern)) return false;
   return true;
 }
 

@@ -1,6 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, AlertTriangle, Clock, RefreshCw, Globe, Rss, ChevronDown, ChevronUp } from 'lucide-react';
 
+function sanitizeImageSrc(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '/logo.png';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href;
+  } catch {}
+  return '/logo.png';
+}
+
+function sanitizeEmailAddress(raw: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!/^[^\s@<>"'\\:]+@[^\s@<>"'\\:]+\.[^\s@<>"'\\:]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 interface PublicTarget {
   id: string;
   name: string;
@@ -126,7 +144,7 @@ export const PublicStatusPage: React.FC = () => {
         {/* Public Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <img src={logoUrl || "/logo.png"} alt="PingsNest" style={{ height: 48, width: 'auto', maxWidth: 220, objectFit: 'contain' }} />
+            <img src={sanitizeImageSrc(logoUrl)} alt="PingsNest" style={{ height: 48, width: 'auto', maxWidth: 220, objectFit: 'contain' }} />
             <div>
               <h1 style={{ fontSize: 20, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
                 {pageTitle}
@@ -401,11 +419,14 @@ export const PublicStatusPage: React.FC = () => {
         {/* Footer */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 11, color: 'var(--text-muted)', paddingTop: 12 }}>
           <span>Powered by PingsNest URL Monitor</span>
-          {supportEmail && (
-            <a href={`mailto:${supportEmail}`} style={{ color: 'var(--color-primary, #00f2fe)', textDecoration: 'none' }}>
-              Support Contact: {supportEmail}
-            </a>
-          )}
+          {(() => {
+            const safeEmail = sanitizeEmailAddress(supportEmail);
+            return safeEmail ? (
+              <a href={`mailto:${encodeURIComponent(safeEmail).replace(/%40/g, '@')}`} style={{ color: 'var(--color-primary, #00f2fe)', textDecoration: 'none' }}>
+                Support Contact: {safeEmail}
+              </a>
+            ) : null;
+          })()}
           {lastRefreshed && <span>Last checked: {lastRefreshed}</span>}
         </div>
 

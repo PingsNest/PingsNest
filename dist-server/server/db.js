@@ -232,22 +232,19 @@ export async function initDb() {
     await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS "tenantId" TEXT NOT NULL DEFAULT 'default-tenant';`).catch(() => { });
     // ── Multi-Step Synthetics Migration ───────────────────────────────────────
     await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS steps JSONB DEFAULT '[]';`).catch(() => { });
-    // ── Seed default admin user (from env, or random password logged once) ────
+    // ── Seed default admin user (from INITIAL_ADMIN_PASSWORD env var) ──────────
     const initAdminUser = (process.env.INITIAL_ADMIN_USER || 'admin').trim();
     const { rows: adminRows } = await query(`SELECT username FROM users WHERE LOWER(username)=LOWER($1)`, [initAdminUser]);
     if (adminRows.length === 0) {
         const envAdminPass = process.env.INITIAL_ADMIN_PASSWORD?.trim();
-        const initialPass = envAdminPass || crypto.randomBytes(12).toString('base64url');
-        const hash = hashPassword(initialPass);
+        if (!envAdminPass) {
+            throw new Error('[DB] No admin user exists. Set INITIAL_ADMIN_PASSWORD in .env before first startup.');
+        }
+        const hash = hashPassword(envAdminPass);
         const adminPermissions = JSON.stringify(['manage_users', 'manage_alerts', 'manage_urls']);
         await query(`INSERT INTO users (username, "passwordHash", role, permissions, "mustChangePassword", "createdAt")
        VALUES ($1, $2, 'admin', $3::jsonb, true, NOW()) ON CONFLICT (username) DO NOTHING`, [initAdminUser, hash, adminPermissions]);
-        if (envAdminPass) {
-            console.log(`[DB] Seeded initial admin user "${initAdminUser}" from INITIAL_ADMIN_PASSWORD (mustChangePassword=true)`);
-        }
-        else {
-            console.log(`[DB] Seeded initial admin user "${initAdminUser}" with generated one-time password: ${initialPass} (mustChangePassword=true)`);
-        }
+        console.log(`[DB] Seeded initial admin user "${initAdminUser}" from INITIAL_ADMIN_PASSWORD (mustChangePassword=true)`);
     }
     // ── SLA Daily Rollups Table ───────────────────────────────────────────────
     await query(`
