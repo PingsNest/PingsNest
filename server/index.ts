@@ -21,6 +21,28 @@ import {
   maskDestination,
   resolvePagerDutyTarget,
 } from './notifications.js';
+import {
+  ALLOWED_HEALTH_MODES,
+  calculateServiceGroupHealth,
+  listServiceGroupsWithSummary,
+  getServiceGroupById,
+  getServiceGroupMembers,
+  createServiceGroup,
+  updateServiceGroup,
+  replaceServiceGroupTargets,
+  addTargetsToServiceGroup,
+  getServiceGroupSla,
+  getServiceGroupSlo,
+  getServiceGroupIncidents,
+  getPublicServiceGroups,
+} from './serviceGroups.js';
+import {
+  getSlaSettings,
+  saveSlaSettings,
+  validateSlaSettingsInput,
+  generateSlaReport,
+  isValidIsoDate,
+} from './slaSettings.js';
 import { initWebSocketServer, broadcastAlert, broadcastUrlTargetPing, getClientCount } from './ws.js';
 import { metricsRegistry } from './metrics.js';
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
@@ -289,6 +311,80 @@ app.post('/api/webhooks/test', requireAuth, requireAdmin, async (req, res) => {
       httpStatus: 0,
     });
     res.status(500).json({ error: err?.message || 'Failed delivering test webhook payload' });
+  }
+});
+
+// ─── SLA / SLI Settings & Multi-Period Budget Endpoints ─────────────────────
+app.get('/api/sla/settings', requireAuth, async (_req, res) => {
+  try {
+    const settings = await getSlaSettings();
+    res.json({ settings });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load SLA/SLI settings' });
+  }
+});
+
+app.post('/api/sla/settings', requireAuth, requireAdmin, async (req, res) => {
+  const check = validateSlaSettingsInput(req.body || {});
+  if (!check.ok) {
+    return res.status(400).json({ error: check.error });
+  }
+  try {
+    const saved = await saveSlaSettings(check.value);
+    await cacheDelPattern('sg_sla:*');
+    await cacheDelPattern('url_sla:*');
+    res.json({ success: true, settings: saved });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to save SLA/SLI settings' });
+  }
+});
+
+app.get('/api/sla/report', requireAuth, async (req, res) => {
+  const rawScope = typeof req.query.scope === 'string' ? req.query.scope : 'global';
+  const scope = rawScope === 'service_group' || rawScope === 'target' ? rawScope : 'global';
+  const id = typeof req.query.id === 'string' && req.query.id.trim() ? req.query.id.trim() : undefined;
+
+  let scanStartDateOverride: string | null | undefined = undefined;
+  if (req.query.startDate !== undefined) {
+    const raw = String(req.query.startDate).trim();
+    if (raw === '') {
+      scanStartDateOverride = null;
+    } else if (!isValidIsoDate(raw)) {
+      return res.status(400).json({ error: 'startDate must be a valid YYYY-MM-DD date.' });
+    } else {
+      scanStartDateOverride = raw;
+    }
+  }
+
+  let slaTargetOverride: number | undefined;
+  if (req.query.slaTarget !== undefined && String(req.query.slaTarget).trim() !== '') {
+    const n = Number(req.query.slaTarget);
+    if (!Number.isFinite(n) || n <= 0 || n > 100) {
+      return res.status(400).json({ error: 'slaTarget must be between 0 and 100.' });
+    }
+    slaTargetOverride = n;
+  }
+
+  let sliTargetOverride: number | undefined;
+  if (req.query.sliTarget !== undefined && String(req.query.sliTarget).trim() !== '') {
+    const n = Number(req.query.sliTarget);
+    if (!Number.isFinite(n) || n <= 0 || n > 100) {
+      return res.status(400).json({ error: 'sliTarget must be between 0 and 100.' });
+    }
+    sliTargetOverride = n;
+  }
+
+  try {
+    const report = await generateSlaReport({
+      scope,
+      id,
+      scanStartDateOverride,
+      slaTargetOverride,
+      sliTargetOverride,
+    });
+    res.json({ report });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to generate SLA/SLI report' });
   }
 });
 
@@ -1266,7 +1362,245 @@ app.post('/api/url-monitor/targets/:id/toggle-public', requireAuth, requireOpera
 app.delete('/api/url-monitor/targets/:id', requireAuth, requireOperator, async (req, res) => {
   const { id } = req.params;
   await query('DELETE FROM targets WHERE id=$1', [id]);
+  invalidateTargetsCache();
+  await cacheDelPattern('sg_sla:*');
   res.json({ success: true });
+});
+
+// ─── Service Groups REST Endpoints ──────────────────────────────────────────
+app.get('/api/service-groups', requireAuth, async (_req, res) => {
+  try {
+    const groups = await listServiceGroupsWithSummary();
+    res.json({ serviceGroups: groups });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load service groups' });
+  }
+});
+
+app.post('/api/service-groups', requireAuth, requireOperator, async (req, res) => {
+  const { name, description, healthMode, sloTarget, showOnPublicStatus, targets } = req.body || {};
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Service group name is required.' });
+  }
+  if (name.trim().length > 100) {
+    return res.status(400).json({ error: 'Service group name must be 100 characters or fewer.' });
+  }
+  if (healthMode !== undefined && !ALLOWED_HEALTH_MODES.has(healthMode)) {
+    return res.status(400).json({ error: 'Invalid healthMode. Use STRICT, CRITICAL_ONLY, or DEGRADED_OK.' });
+  }
+  if (sloTarget !== undefined) {
+    const n = Number(sloTarget);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      return res.status(400).json({ error: 'sloTarget must be a number between 0 and 100.' });
+    }
+  }
+  try {
+    const defaultSla = sloTarget === undefined ? (await getSlaSettings()).slaTarget : Number(sloTarget);
+    const created = await createServiceGroup({
+      name: name.trim(),
+      description: typeof description === 'string' ? description : '',
+      healthMode,
+      sloTarget: defaultSla,
+      showOnPublicStatus: typeof showOnPublicStatus === 'boolean' ? showOnPublicStatus : true,
+      targets: Array.isArray(targets) ? targets : undefined,
+    });
+    const components = await getServiceGroupMembers(created.id);
+    const health = calculateServiceGroupHealth(components, created.healthMode);
+    res.status(201).json({ success: true, serviceGroup: { ...created, health, components, activeIncidents: 0 } });
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: 'A service group with that name already exists.' });
+    }
+    res.status(500).json({ error: err.message || 'Failed to create service group' });
+  }
+});
+
+app.get('/api/service-groups/:id', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const group = await getServiceGroupById(id);
+    if (!group) return res.status(404).json({ error: 'Service group not found.' });
+    const [components, incidents] = await Promise.all([
+      getServiceGroupMembers(id),
+      getServiceGroupIncidents(id, 50),
+    ]);
+    const health = calculateServiceGroupHealth(components, group.healthMode);
+    const activeIncidents = incidents.filter(i => !i.isResolved).length;
+    res.json({ serviceGroup: { ...group, health, components, activeIncidents, incidents } });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load service group' });
+  }
+});
+
+app.put('/api/service-groups/:id', requireAuth, requireOperator, async (req, res) => {
+  const { id } = req.params;
+  const { name, description, healthMode, sloTarget, showOnPublicStatus } = req.body || {};
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return res.status(400).json({ error: 'Service group name must be a non-empty string.' });
+  }
+  if (healthMode !== undefined && !ALLOWED_HEALTH_MODES.has(healthMode)) {
+    return res.status(400).json({ error: 'Invalid healthMode. Use STRICT, CRITICAL_ONLY, or DEGRADED_OK.' });
+  }
+  if (sloTarget !== undefined) {
+    const n = Number(sloTarget);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      return res.status(400).json({ error: 'sloTarget must be a number between 0 and 100.' });
+    }
+  }
+  try {
+    const updated = await updateServiceGroup(id, {
+      name: typeof name === 'string' ? name.trim() : undefined,
+      description: typeof description === 'string' ? description : undefined,
+      healthMode,
+      sloTarget: sloTarget !== undefined ? Number(sloTarget) : undefined,
+      showOnPublicStatus: typeof showOnPublicStatus === 'boolean' ? showOnPublicStatus : undefined,
+    });
+    if (!updated) return res.status(404).json({ error: 'Service group not found.' });
+    const components = await getServiceGroupMembers(id);
+    const health = calculateServiceGroupHealth(components, updated.healthMode);
+    await cacheDel(`sg_sla:${id}`);
+    res.json({ success: true, serviceGroup: { ...updated, health, components } });
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: 'A service group with that name already exists.' });
+    }
+    res.status(500).json({ error: err.message || 'Failed to update service group' });
+  }
+});
+
+app.delete('/api/service-groups/:id', requireAuth, requireOperator, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { rowCount } = await query(`DELETE FROM service_groups WHERE id = $1`, [id]);
+    if (!rowCount) return res.status(404).json({ error: 'Service group not found.' });
+    await cacheDel(`sg_sla:${id}`);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to delete service group' });
+  }
+});
+
+app.get('/api/service-groups/:id/targets', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const group = await getServiceGroupById(id);
+    if (!group) return res.status(404).json({ error: 'Service group not found.' });
+    const targets = await getServiceGroupMembers(id);
+    res.json({ targets });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load service group targets' });
+  }
+});
+
+app.post('/api/service-groups/:id/targets', requireAuth, requireOperator, async (req, res) => {
+  const { id } = req.params;
+  const body = req.body || {};
+  const items = Array.isArray(body.targets)
+    ? body.targets
+    : typeof body.targetId === 'string'
+    ? [{ targetId: body.targetId, role: body.role, isCritical: body.isCritical, displayOrder: body.displayOrder }]
+    : [];
+  if (items.length === 0) {
+    return res.status(400).json({ error: 'Provide targetId or a targets array.' });
+  }
+  try {
+    const result = await addTargetsToServiceGroup(id, items);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    await cacheDel(`sg_sla:${id}`);
+    const targets = await getServiceGroupMembers(id);
+    res.json({ success: true, added: result.added, targets });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to add monitors to service group' });
+  }
+});
+
+app.put('/api/service-groups/:id/targets', requireAuth, requireOperator, async (req, res) => {
+  const { id } = req.params;
+  const { targets } = req.body || {};
+  if (!Array.isArray(targets)) {
+    return res.status(400).json({ error: 'targets array is required.' });
+  }
+  try {
+    const result = await replaceServiceGroupTargets(id, targets);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    await cacheDel(`sg_sla:${id}`);
+    const updated = await getServiceGroupMembers(id);
+    res.json({ success: true, targets: updated });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to update service group monitors' });
+  }
+});
+
+app.delete('/api/service-groups/:id/targets/:targetId', requireAuth, requireOperator, async (req, res) => {
+  const { id, targetId } = req.params;
+  try {
+    const { rowCount } = await query(
+      `DELETE FROM service_group_targets WHERE "serviceGroupId" = $1 AND "targetId" = $2`,
+      [id, targetId]
+    );
+    if (!rowCount) return res.status(404).json({ error: 'Monitor is not a member of this service group.' });
+    await query(`UPDATE service_groups SET "updatedAt" = NOW() WHERE id = $1`, [id]);
+    await cacheDel(`sg_sla:${id}`);
+    const targets = await getServiceGroupMembers(id);
+    res.json({ success: true, targets });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to remove monitor from service group' });
+  }
+});
+
+app.get('/api/service-groups/:id/health', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const group = await getServiceGroupById(id);
+    if (!group) return res.status(404).json({ error: 'Service group not found.' });
+    const components = await getServiceGroupMembers(id);
+    const health = calculateServiceGroupHealth(components, group.healthMode);
+    res.json({ serviceGroupId: id, name: group.name, health });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to compute service group health' });
+  }
+});
+
+app.get('/api/service-groups/:id/sla', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const group = await getServiceGroupById(id);
+    if (!group) return res.status(404).json({ error: 'Service group not found.' });
+    const cacheKey = `sg_sla:${id}`;
+    const cached = await cacheGet(cacheKey);
+    if (cached) return res.json(cached);
+    const data = await getServiceGroupSla(id);
+    await cacheSet(cacheKey, data, 30);
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to calculate service group SLA' });
+  }
+});
+
+app.get('/api/service-groups/:id/slo', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const rawSlo = req.query.slo;
+  const overrideSlo = rawSlo !== undefined && rawSlo !== '' ? Number(rawSlo) : undefined;
+  try {
+    const slo = await getServiceGroupSlo(id, overrideSlo);
+    if (!slo) return res.status(404).json({ error: 'Service group not found.' });
+    res.json({ success: true, slo });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to calculate service group SLO' });
+  }
+});
+
+app.get('/api/service-groups/:id/incidents', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
+  try {
+    const group = await getServiceGroupById(id);
+    if (!group) return res.status(404).json({ error: 'Service group not found.' });
+    const incidents = await getServiceGroupIncidents(id, limit);
+    res.json({ incidents });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load service group incidents' });
+  }
 });
 
 app.get('/api/url-monitor/history/:id', requireAuth, async (req, res) => {
@@ -1367,9 +1701,15 @@ app.get('/api/status/public', async (_req, res) => {
       recentPings: t.recentPings || []
     }));
 
+    let serviceGroups: any[] = [];
+    try {
+      serviceGroups = await getPublicServiceGroups(allowedIds);
+    } catch {}
+
     res.json({
       success: true,
       targets: sanitizedTargets,
+      serviceGroups,
       incidents,
       title: settings.title,
       notice: settings.notice,

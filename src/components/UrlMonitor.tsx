@@ -85,9 +85,10 @@ interface UrlMonitorProps {
   token: string | null;
   onLogout: () => void;
   onOpenAlerts?: () => void;
+  initialTargetId?: string | null;
 }
 
-export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenAlerts }) => {
+export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenAlerts, initialTargetId }) => {
   const [targets, setTargets] = useState<UrlTarget[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTarget, setSelectedTarget] = useState<UrlTarget | null>(null);
@@ -208,14 +209,24 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
       setTargets(data.targets || []);
 
       if (data.targets && data.targets.length > 0 && !selectedTarget) {
-        setSelectedTarget(data.targets[0]);
+        const preferred = initialTargetId ? data.targets.find((t: UrlTarget) => t.id === initialTargetId) : null;
+        setSelectedTarget(preferred || data.targets[0]);
       }
     } catch (e) {
       console.error('Failed to fetch targets:', e);
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [authFetch, selectedTarget]);
+  }, [authFetch, selectedTarget, initialTargetId]);
+
+  useEffect(() => {
+    if (!initialTargetId || targets.length === 0) return;
+    const match = targets.find(t => t.id === initialTargetId);
+    if (match) {
+      setSelectedTarget(match);
+      setIsFormVisible(false);
+    }
+  }, [initialTargetId, targets]);
 
   // Fetch history for selected target
   const fetchHistory = useCallback(async (targetId: string) => {
@@ -372,7 +383,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
     const connect = () => {
       if (destroyed) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
       wsRef.current = ws;
 
       ws.onopen = () => { retryDelay = 1000; }; // reset backoff on successful connect

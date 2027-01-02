@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { MonitorProvider, useMonitor } from './context/MonitorContext';
 import { Settings } from './components/Settings';
 import { UrlMonitor } from './components/UrlMonitor';
+import { ServiceGroups } from './components/ServiceGroups';
 import { StatusPortal } from './components/StatusPortal';
 import { PublicStatusPage } from './components/PublicStatusPage';
 import { WelcomePage } from './components/WelcomePage';
@@ -23,12 +24,14 @@ import {
   Users,
   GitFork,
   Eye,
-  EyeOff
+  EyeOff,
+  Layers,
+  Target
 } from 'lucide-react';
 
 import './App.css';
 
-type TabType = 'alerts' | 'system' | 'url-monitor' | 'settings' | 'users' | 'status_portal';
+type TabType = 'alerts' | 'sla' | 'system' | 'url-monitor' | 'service-groups' | 'settings' | 'users' | 'status_portal';
 
 function MainAppShell() {
   const [currentTheme, setCurrentTheme] = useState<string>(() => localStorage.getItem('nova_app_theme') || 'cyberpunk');
@@ -84,9 +87,10 @@ function MainAppShell() {
 
   const [activeTab, setActiveTabRaw] = useState<TabType>(() => {
     const saved = localStorage.getItem('nova_active_tab') as TabType | null;
-    const validTabs: TabType[] = ['alerts', 'system', 'url-monitor', 'settings', 'users', 'status_portal'];
+    const validTabs: TabType[] = ['alerts', 'sla', 'system', 'url-monitor', 'service-groups', 'settings', 'users', 'status_portal'];
     return saved && validTabs.includes(saved) ? saved : 'url-monitor';
   });
+  const [focusedTargetId, setFocusedTargetId] = useState<string | null>(null);
 
   // First-time welcome page — shown once per browser session after first login
   const [showWelcome, setShowWelcome] = useState<boolean>(() => !localStorage.getItem('nova_visited'));
@@ -98,9 +102,9 @@ function MainAppShell() {
 
   // Auto-expand parent section if activeTab changes
   useEffect(() => {
-    if (['url-monitor', 'status_portal'].includes(activeTab)) {
+    if (['url-monitor', 'service-groups', 'status_portal'].includes(activeTab)) {
       setOpenSections(prev => prev['url'] ? prev : { ...prev, 'url': true });
-    } else if (['settings', 'users', 'alerts', 'system'].includes(activeTab)) {
+    } else if (['settings', 'users', 'alerts', 'sla', 'system'].includes(activeTab)) {
       setOpenSections(prev => prev['settings'] ? prev : { ...prev, 'settings': true });
     }
   }, [activeTab]);
@@ -622,7 +626,7 @@ function MainAppShell() {
                 <span>Monitoring</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span className="nav-section-badge">2</span>
+                <span className="nav-section-badge">3</span>
                 {openSections['url'] ? (
                   <ChevronDown size={14} className="nav-section-chevron" />
                 ) : (
@@ -633,6 +637,15 @@ function MainAppShell() {
 
             {openSections['url'] && (
               <div className="nav-section-body animate-fade-in">
+                <button
+                  onClick={() => { setActiveTab('service-groups'); setMobileSidebarOpen(false); }}
+                  className={`tab-link ${activeTab === 'service-groups' ? 'active' : ''}`}
+                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
+                >
+                  <Layers size={18} strokeWidth={1.5} />
+                  <span className="sidebar-text">Service Groups</span>
+                </button>
+
                 <button
                   onClick={() => { setActiveTab('url-monitor'); setMobileSidebarOpen(false); }}
                   className={`tab-link ${activeTab === 'url-monitor' ? 'active' : ''}`}
@@ -666,7 +679,7 @@ function MainAppShell() {
                 <span>Administration</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span className="nav-section-badge">4</span>
+                <span className="nav-section-badge">5</span>
                 {openSections['settings'] ? (
                   <ChevronDown size={14} className="nav-section-chevron" />
                 ) : (
@@ -684,6 +697,14 @@ function MainAppShell() {
                 >
                   <SettingsIcon size={18} />
                   <span className="sidebar-text">Application Settings</span>
+                </button>
+                <button
+                  onClick={() => { setActiveTab('sla'); setMobileSidebarOpen(false); }}
+                  className={`tab-link ${activeTab === 'sla' ? 'active' : ''}`}
+                  style={{ background: 'transparent', border: 'none', textAlign: 'left', width: '100%' }}
+                >
+                  <Target size={16} strokeWidth={1.5} />
+                  <span className="sidebar-text">SLA &amp; SLI</span>
                 </button>
                 <button
                   onClick={() => { setActiveTab('users'); setMobileSidebarOpen(false); }}
@@ -806,12 +827,16 @@ function MainAppShell() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <h2 style={{ fontSize: '22px', fontWeight: 700, textTransform: 'capitalize', color: 'var(--text-primary)' }}>
-                {activeTab === 'url-monitor'
+                {activeTab === 'service-groups'
+                  ? 'Service Groups'
+                  : activeTab === 'url-monitor'
                   ? 'URL Uptime Monitor'
                   : activeTab === 'status_portal'
                   ? 'Status Portal'
                   : activeTab === 'alerts'
                   ? 'Alert Management'
+                  : activeTab === 'sla'
+                  ? 'SLA & SLI Budgets'
                   : activeTab === 'users'
                   ? 'User Management & RBAC'
                   : activeTab === 'system'
@@ -819,7 +844,9 @@ function MainAppShell() {
                   : 'Application Settings'}
               </h2>
               <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                {['url-monitor', 'status_portal', 'system'].includes(activeTab)
+                {activeTab === 'service-groups'
+                  ? 'Consolidated service health, weighted SLA, SLO budgets, and component monitoring'
+                  : ['url-monitor', 'status_portal', 'system'].includes(activeTab)
                   ? 'Global Synthetic HTTP Uptime & Endpoint Scope'
                   : 'System Configuration, RBAC & Alert Management Scope'}
               </p>
@@ -891,7 +918,7 @@ function MainAppShell() {
             onEnter={(tab) => {
               localStorage.setItem('nova_visited', '1');
               setShowWelcome(false);
-              const validTabs: TabType[] = ['alerts', 'system', 'url-monitor', 'settings', 'users', 'status_portal'];
+              const validTabs: TabType[] = ['alerts', 'sla', 'system', 'url-monitor', 'service-groups', 'settings', 'users', 'status_portal'];
               if (tab && validTabs.includes(tab as TabType)) {
                 setActiveTab(tab as TabType);
               } else {
@@ -905,8 +932,26 @@ function MainAppShell() {
         {!showWelcome && (
           <section style={{ flex: 1 }}>
             {activeTab === 'alerts' && <Settings initialSubTab="alerts" userRole={userRole} />}
+            {activeTab === 'sla' && <Settings initialSubTab="sla" userRole={userRole} />}
             {activeTab === 'system' && <Settings initialSubTab="system" userRole={userRole} />}
-            {activeTab === 'url-monitor' && <UrlMonitor token={token} onLogout={handleLogout} onOpenAlerts={() => setActiveTab('alerts')} />}
+            {activeTab === 'service-groups' && (
+              <ServiceGroups
+                token={token}
+                userRole={userRole}
+                onOpenMonitor={(targetId) => {
+                  setFocusedTargetId(targetId);
+                  setActiveTab('url-monitor');
+                }}
+              />
+            )}
+            {activeTab === 'url-monitor' && (
+              <UrlMonitor
+                token={token}
+                onLogout={handleLogout}
+                onOpenAlerts={() => setActiveTab('alerts')}
+                initialTargetId={focusedTargetId}
+              />
+            )}
             {activeTab === 'status_portal' && <StatusPortal />}
             {activeTab === 'settings' && <Settings initialSubTab="themes" userRole={userRole} />}
             {activeTab === 'users' && <Settings initialSubTab="users" userRole={userRole} />}

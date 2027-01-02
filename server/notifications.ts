@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { query, encryptSecret, decryptSecret } from './db.js';
 import { escapeHtml, safeFetch } from './security.js';
+import { getServiceGroupsForTarget } from './serviceGroups.js';
 
 export interface SMTP_Config {
   isEnabled: boolean;
@@ -29,6 +30,25 @@ export interface UrlMonitorAlertPayload {
   durationSec?: number;
   eventType: 'down' | 'up' | 'ssl_warning';
   certExpDays?: number;
+  serviceGroups?: Array<{ id: string; name: string; role: string; isCritical: boolean; healthStatus: string }>;
+}
+
+// Per-group alert dedup window to prevent duplicate group summary notifications
+const GROUP_ALERT_COOLDOWN_MS = 2 * 60 * 1000;
+const recentGroupAlerts = new Map<string, number>();
+
+function shouldIncludeGroupAlert(groupId: string, eventType: string, healthStatus: string): boolean {
+  const now = Date.now();
+  const key = `${groupId}:${eventType}:${healthStatus}`;
+  const last = recentGroupAlerts.get(key) || 0;
+  if (now - last < GROUP_ALERT_COOLDOWN_MS) return false;
+  recentGroupAlerts.set(key, now);
+  if (recentGroupAlerts.size > 1000) {
+    for (const [k, ts] of recentGroupAlerts) {
+      if (now - ts > GROUP_ALERT_COOLDOWN_MS * 5) recentGroupAlerts.delete(k);
+    }
+  }
+  return true;
 }
 
 // ─── SMTP Configuration (works with AWS SES SMTP, Gmail, Office365, SendGrid, Resend) ─
@@ -292,6 +312,13 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
     : `SSL certificate for ${payload.targetUrl} expires in ${payload.certExpDays ?? '?'} days.`;
 
   const colorHex = isDown ? '#ef4444' : isUp ? '#22c55e' : '#eab308';
+  const resolvedGroups = payload.serviceGroups ?? await getServiceGroupsForTarget(payload.targetId);
+  const groupSummaryLines = resolvedGroups
+    .filter(g => shouldIncludeGroupAlert(g.id, payload.eventType, g.healthStatus))
+    .map(g => `${g.name} (${g.role}${g.isCritical ? ', critical' : ''}) — ${g.healthStatus.replace('_', ' ')}`);
+  const groupContextText = resolvedGroups.length > 0
+    ? `Service Groups: ${resolvedGroups.map(g => `${g.name} [${g.role}] (${g.healthStatus.replace('_', ' ')})`).join(', ')}`
+    : '';
   const whConfig = await loadWebhookChannelsConfig();
 
   const destinations: Array<{ type: 'slack' | 'teams' | 'pagerduty' | 'custom'; url: string }> = (
@@ -310,7 +337,7 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
 
       if (dest.type === 'slack') {
         body = {
-          text: `${title}\n${detailsText}`,
+          text: `${title}\n${detailsText}${groupContextText ? `\n${groupContextText}` : ''}`,
           attachments: [
             {
               color: colorHex,
@@ -319,6 +346,13 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
               fields: [
                 { title: 'Monitor', value: payload.targetName, short: true },
                 { title: 'Event', value: label, short: true },
+                ...(resolvedGroups.length > 0
+                  ? [{
+                      title: 'Service Group(s)',
+                      value: resolvedGroups.map(g => `${g.name} (${g.role} · ${g.healthStatus.replace('_', ' ')})`).join('\n'),
+                      short: false,
+                    }]
+                  : []),
                 { title: 'URL', value: payload.targetUrl, short: false },
               ],
             },
@@ -343,6 +377,9 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
                       { title: 'Monitor', value: payload.targetName },
                       { title: 'Status', value: String(payload.statusCode ?? 'Timeout') },
                       { title: 'Event', value: label },
+                      ...(groupContextText
+                        ? [{ title: 'Service Groups', value: resolvedGroups.map(g => `${g.name} (${g.role}: ${g.healthStatus.replace('_', ' ')})`).join(', ') }]
+                        : []),
                     ],
                   },
                 ],
@@ -358,10 +395,16 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
           event_action: isUp ? 'resolve' : 'trigger',
           dedup_key: `pingsnest-url-${payload.targetId}`,
           payload: {
-            summary: title,
+            summary: resolvedGroups.length > 0 ? `${title} [${resolvedGroups.map(g => g.name).join(', ')}]` : title,
             source: payload.targetUrl,
             severity: isDown ? 'critical' : 'warning',
-            custom_details: { details: detailsText, statusCode: payload.statusCode, event: label },
+            custom_details: {
+              details: detailsText,
+              statusCode: payload.statusCode,
+              event: label,
+              serviceGroups: resolvedGroups.map(g => ({ name: g.name, role: g.role, isCritical: g.isCritical, healthStatus: g.healthStatus })),
+              groupStateUpdates: groupSummaryLines,
+            },
           },
         };
       } else {
@@ -377,6 +420,13 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
             statusCode: payload.statusCode,
             durationSec: payload.durationSec,
           },
+          serviceGroups: resolvedGroups.map(g => ({
+            id: g.id,
+            name: g.name,
+            role: g.role,
+            isCritical: g.isCritical,
+            healthStatus: g.healthStatus,
+          })),
           timestamp: new Date().toISOString(),
         };
       }
@@ -419,7 +469,8 @@ export async function dispatchUrlMonitorAlert(payload: UrlMonitorAlertPayload): 
 
         const html = `<div style="font-family:Inter,Arial,sans-serif;padding:24px;color:#0f172a;">
           <h2 style="margin:0 0 8px;color:${colorHex};">${escapeHtml(title)}</h2>
-          <p style="margin:0;font-size:14px;line-height:1.5;">${escapeHtml(detailsText)}</p>
+          <p style="margin:0 0 8px;font-size:14px;line-height:1.5;">${escapeHtml(detailsText)}</p>
+          ${groupContextText ? `<p style="margin:0;font-size:13px;color:#475569;">${escapeHtml(groupContextText)}</p>` : ''}
         </div>`;
 
         await sendEmailViaSMTP(title, html, smtpCfg);

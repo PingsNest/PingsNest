@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, AlertTriangle, Clock, RefreshCw, Globe, Rss, ChevronDown, ChevronUp } from 'lucide-react';
+import { calculateServiceGroupHealth, getHealthDisplay, formatComponentRole, type HealthMode, type HealthStatus } from '../utils/serviceGroupHealth';
 
 function sanitizeImageSrc(raw: string): string {
   const trimmed = (raw || '').trim();
@@ -41,8 +42,35 @@ interface PublicIncident {
   isResolved: boolean;
 }
 
+interface PublicServiceGroup {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  healthMode: HealthMode;
+  status: HealthStatus;
+  upComponents: number;
+  totalComponents: number;
+  activeComponents: number;
+  avgLatency: number | null;
+  components: Array<{
+    id: string;
+    name: string;
+    url: string;
+    method?: string;
+    role: string;
+    isCritical: boolean;
+    status: string;
+    isUp: boolean | null;
+    lastLatency?: number | null;
+    lastCheck?: string | null;
+    recentPings?: { isUp: boolean; latency: number; timestamp: string }[];
+  }>;
+}
+
 export const PublicStatusPage: React.FC = () => {
   const [targets, setTargets] = useState<PublicTarget[]>([]);
+  const [serviceGroups, setServiceGroups] = useState<PublicServiceGroup[]>([]);
   const [incidents, setIncidents] = useState<PublicIncident[]>([]);
   const [loading, setLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
@@ -63,6 +91,7 @@ export const PublicStatusPage: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.targets)) setTargets(data.targets);
+        if (Array.isArray(data.serviceGroups)) setServiceGroups(data.serviceGroups);
         if (Array.isArray(data.incidents)) setIncidents(data.incidents);
         if (data.title) setPageTitle(data.title);
         if (data.notice !== undefined && data.notice !== null) setPageNotice(data.notice);
@@ -110,6 +139,23 @@ export const PublicStatusPage: React.FC = () => {
               }
               return prev;
             });
+            setServiceGroups(prev =>
+              prev.map(sg => {
+                if (!sg.components.some(c => c.id === updated.id)) return sg;
+                const nextComponents = sg.components.map(c =>
+                  c.id === updated.id
+                    ? {
+                        ...c,
+                        isUp: typeof updated.isUp === 'boolean' ? updated.isUp : c.isUp,
+                        lastLatency: typeof updated.lastLatency === 'number' ? updated.lastLatency : c.lastLatency,
+                        lastCheck: updated.lastCheck || c.lastCheck,
+                        recentPings: Array.isArray(updated.recentPings) ? updated.recentPings : c.recentPings,
+                      }
+                    : c
+                );
+                return { ...sg, components: nextComponents };
+              })
+            );
             setLastRefreshed(new Date().toLocaleTimeString());
           }
         } catch {}
@@ -238,11 +284,98 @@ export const PublicStatusPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Public Service Groups (Consolidated Views) */}
+        {serviceGroups.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {serviceGroups.map(sg => {
+              const computed = calculateServiceGroupHealth(
+                sg.components.map(c => ({
+                  status: c.status || 'active',
+                  isUp: c.isUp,
+                  lastCheck: c.lastCheck,
+                  isCritical: c.isCritical,
+                  lastLatency: c.lastLatency,
+                })),
+                sg.healthMode
+              );
+              const badge = getHealthDisplay(computed.status);
+              return (
+                <div key={sg.id} className="glass-panel" style={{ padding: 20, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main)', paddingBottom: 10, flexWrap: 'wrap', gap: 10 }}>
+                    <div>
+                      <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>{sg.name}</h3>
+                      {sg.description && (
+                        <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 0' }}>{sg.description}</p>
+                      )}
+                    </div>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '3px 10px',
+                        borderRadius: 6,
+                        fontSize: 11,
+                        fontWeight: 500,
+                        color: badge.color,
+                        backgroundColor: badge.bg,
+                        border: `1px solid ${badge.border}`,
+                      }}
+                    >
+                      <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: badge.color }} />
+                      {badge.label} ({computed.upComponents}/{computed.activeComponents})
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {sg.components.map(comp => {
+                      const isPaused = comp.status === 'paused';
+                      const hasData = Boolean(comp.lastCheck) && typeof comp.isUp === 'boolean';
+                      const compStatus: HealthStatus = isPaused ? 'PAUSED' : !hasData ? 'NO_DATA' : comp.isUp ? 'OPERATIONAL' : 'MAJOR_OUTAGE';
+                      const compBadge = getHealthDisplay(compStatus);
+                      return (
+                        <div
+                          key={comp.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '10px 14px',
+                            borderRadius: 8,
+                            backgroundColor: 'var(--bg-input)',
+                            border: '1px solid var(--border-main)',
+                            gap: 12,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{comp.name}</span>
+                            <span className="badge badge-method">{formatComponentRole(comp.role)}</span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                            {typeof comp.lastLatency === 'number' && (
+                              <span className="tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                                {comp.lastLatency} ms
+                              </span>
+                            )}
+                            <span style={{ fontSize: 12, fontWeight: 500, color: compBadge.color }}>
+                              {compBadge.label === 'Major Outage' ? 'Down' : compBadge.label}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {/* Component Services List */}
         <div className="glass-panel" style={{ padding: 24, borderRadius: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-main)', paddingBottom: 12 }}>
             <h3 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-              Component services
+              {serviceGroups.length > 0 ? 'All component services' : 'Component services'}
             </h3>
             {(() => {
               const allPings = targets.flatMap(t => t.recentPings || []);

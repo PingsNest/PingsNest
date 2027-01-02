@@ -10,12 +10,14 @@ import {
   CheckCircle2,
   AlertCircle,
   Send,
+  Target,
 } from 'lucide-react';
 import { UserManagement } from './UserManagement';
 import { SystemHealth } from './SystemHealth';
+import { SlaSettings } from './SlaSettings';
 
 interface SettingsProps {
-  initialSubTab?: 'themes' | 'users' | 'alerts' | 'system';
+  initialSubTab?: 'themes' | 'users' | 'alerts' | 'system' | 'sla';
   userRole?: string;
 }
 
@@ -45,7 +47,7 @@ const THEMES = [
 ];
 
 export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', userRole }) => {
-  const [currentSubTab, setCurrentSubTab] = useState<'themes' | 'users' | 'alerts' | 'system'>(initialSubTab);
+  const [currentSubTab, setCurrentSubTab] = useState<'themes' | 'users' | 'alerts' | 'system' | 'sla'>(initialSubTab);
   const [alertTab, setAlertTab] = useState<'channels' | 'history'>('channels');
   const [currentTheme, setCurrentTheme] = useState<string>(() => localStorage.getItem('nova_app_theme') || 'cyberpunk');
 
@@ -263,8 +265,9 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
 
   const activeWebhookCount = [slackUrl, teamsUrl, pagerdutyUrl, customUrl].filter(u => u.trim()).length;
 
-  const navItems: Array<{ id: 'alerts' | 'themes' | 'users' | 'system'; label: string; icon: React.ComponentType<any> }> = [
+  const navItems: Array<{ id: 'alerts' | 'sla' | 'themes' | 'users' | 'system'; label: string; icon: React.ComponentType<any> }> = [
     { id: 'alerts', label: 'Alert channels', icon: Bell },
+    { id: 'sla', label: 'SLA & SLI', icon: Target },
     { id: 'themes', label: 'Themes', icon: Palette },
     { id: 'users', label: 'Users and roles', icon: Users },
     { id: 'system', label: 'System health', icon: Server },
@@ -359,6 +362,9 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
 
       {/* System Health */}
       {currentSubTab === 'system' && <SystemHealth />}
+
+      {/* SLA & SLI Policies and Budgets */}
+      {currentSubTab === 'sla' && <SlaSettings userRole={userRole} />}
 
       {/* User Management */}
       {currentSubTab === 'users' && <UserManagement userRole={userRole} />}

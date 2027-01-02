@@ -1,16 +1,17 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { useWebSocket } from '../hooks/useWebSocket';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useWebSocket, type WSMessage } from '../hooks/useWebSocket';
 
 export interface UrlTargetSummary {
   id: string;
   name: string;
   url: string;
   method: string;
+  status?: 'active' | 'paused';
   group?: string;
-  isUp?: boolean;
-  lastStatusCode?: number;
-  lastLatency?: number;
-  lastCheck?: string;
+  isUp?: boolean | null;
+  lastStatusCode?: number | null;
+  lastLatency?: number | null;
+  lastCheck?: string | null;
   certExpDays?: number;
   recentPings?: { isUp: boolean; latency: number; timestamp: string }[];
   showOnPublicStatus?: boolean;
@@ -22,20 +23,22 @@ export interface MonitorContextType {
   setSelectedUrlTarget: (t: UrlTargetSummary | null) => void;
   fetchUrlTargets: () => Promise<void>;
   wsConnected: boolean;
+  lastWsMessage: WSMessage | null;
 }
 
 const MonitorContext = createContext<MonitorContextType | undefined>(undefined);
 
 export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isConnected: wsConnected } = useWebSocket();
+  const { isConnected: wsConnected, lastMessage: lastWsMessage } = useWebSocket();
   const [urlTargets, setUrlTargets] = useState<UrlTargetSummary[]>([]);
   const [selectedUrlTarget, setSelectedUrlTarget] = useState<UrlTargetSummary | null>(null);
 
-  const fetchUrlTargets = async () => {
+  const fetchUrlTargets = useCallback(async () => {
     try {
       const token = localStorage.getItem('nova_auth_token');
+      if (!token) return;
       const res = await fetch('/api/url-monitor/targets', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+        headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         const data = await res.json();
@@ -44,26 +47,47 @@ export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ child
           name: t.name,
           url: t.url,
           method: t.method || 'GET',
+          status: t.status === 'paused' ? 'paused' : 'active',
           group: t.group,
-          isUp: t.isUp !== false,
-          lastStatusCode: t.lastStatusCode || 200,
-          lastLatency: t.lastLatency || 0,
-          lastCheck: t.lastCheck,
+          isUp: typeof t.isUp === 'boolean' ? t.isUp : null,
+          lastStatusCode: typeof t.lastStatusCode === 'number' ? t.lastStatusCode : null,
+          lastLatency: typeof t.lastLatency === 'number' ? t.lastLatency : null,
+          lastCheck: t.lastCheck || null,
           certExpDays: t.certExpDays,
           recentPings: Array.isArray(t.recentPings) ? t.recentPings : [],
-          showOnPublicStatus: t.showOnPublicStatus !== false
+          showOnPublicStatus: t.showOnPublicStatus !== false,
         }));
         setUrlTargets(list);
-        if (list.length > 0 && !selectedUrlTarget) {
-          setSelectedUrlTarget(list[0]);
-        }
+        setSelectedUrlTarget(prev => (prev ? list.find(i => i.id === prev.id) || list[0] || null : list[0] || null));
       }
     } catch {}
-  };
+  }, []);
 
   useEffect(() => {
     fetchUrlTargets();
-  }, []);
+  }, [fetchUrlTargets]);
+
+  // Keep global target list synced with real-time WebSocket pings
+  useEffect(() => {
+    if (!lastWsMessage || lastWsMessage.type !== 'url_target_ping' || !lastWsMessage.target) return;
+    const updated = lastWsMessage.target;
+    setUrlTargets(prev => {
+      const idx = prev.findIndex(t => t.id === updated.id);
+      if (idx === -1) return prev;
+      const next = [...prev];
+      next[idx] = {
+        ...next[idx],
+        status: updated.status === 'paused' ? 'paused' : next[idx].status,
+        isUp: typeof updated.isUp === 'boolean' ? updated.isUp : next[idx].isUp,
+        lastStatusCode: typeof updated.lastStatusCode === 'number' ? updated.lastStatusCode : next[idx].lastStatusCode,
+        lastLatency: typeof updated.lastLatency === 'number' ? updated.lastLatency : next[idx].lastLatency,
+        lastCheck: updated.lastCheck || next[idx].lastCheck,
+        certExpDays: typeof updated.certExpDays === 'number' ? updated.certExpDays : next[idx].certExpDays,
+        recentPings: Array.isArray(updated.recentPings) ? updated.recentPings : next[idx].recentPings,
+      };
+      return next;
+    });
+  }, [lastWsMessage]);
 
   return (
     <MonitorContext.Provider
@@ -72,7 +96,8 @@ export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ child
         selectedUrlTarget,
         setSelectedUrlTarget,
         fetchUrlTargets,
-        wsConnected
+        wsConnected,
+        lastWsMessage,
       }}
     >
       {children}

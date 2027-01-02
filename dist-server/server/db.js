@@ -246,6 +246,16 @@ export async function initDb() {
        VALUES ($1, $2, 'admin', $3::jsonb, true, NOW()) ON CONFLICT (username) DO NOTHING`, [initAdminUser, hash, adminPermissions]);
         console.log(`[DB] Seeded initial admin user "${initAdminUser}" from INITIAL_ADMIN_PASSWORD (mustChangePassword=true)`);
     }
+    // ── Global SLA / SLI Configuration Table ──────────────────────────────────
+    await query(`
+    CREATE TABLE IF NOT EXISTS sla_settings (
+      id              TEXT PRIMARY KEY DEFAULT 'default',
+      "slaTarget"     DOUBLE PRECISION NOT NULL DEFAULT 99.9,
+      "sliTarget"     DOUBLE PRECISION NOT NULL DEFAULT 99.9,
+      "scanStartDate" DATE DEFAULT NULL,
+      "updatedAt"     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `).catch(() => { });
     // ── SLA Daily Rollups Table ───────────────────────────────────────────────
     await query(`
     CREATE TABLE IF NOT EXISTS sla_daily_rollups (
@@ -285,6 +295,122 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_sla_monthly_target_period
       ON sla_monthly_rollups("targetId", year DESC, month DESC);
   `).catch(() => { });
+    // ── Service Groups Tables ─────────────────────────────────────────────────
+    await query(`
+    CREATE TABLE IF NOT EXISTS service_groups (
+      id                   TEXT PRIMARY KEY,
+      name                 TEXT NOT NULL,
+      slug                 TEXT NOT NULL UNIQUE,
+      description          TEXT DEFAULT '',
+      "healthMode"         TEXT NOT NULL DEFAULT 'STRICT',
+      "sloTarget"          DOUBLE PRECISION NOT NULL DEFAULT 99.9,
+      "showOnPublicStatus" BOOLEAN NOT NULL DEFAULT true,
+      "alertChannelConfig" JSONB DEFAULT NULL,
+      "tenantId"           TEXT NOT NULL DEFAULT 'default-tenant',
+      "createdAt"          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      "updatedAt"          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `).catch(() => { });
+    await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_service_groups_name_ci
+      ON service_groups (LOWER(TRIM(name)));
+  `).catch(() => { });
+    await query(`
+    CREATE INDEX IF NOT EXISTS idx_service_groups_tenant
+      ON service_groups ("tenantId");
+  `).catch(() => { });
+    await query(`
+    CREATE TABLE IF NOT EXISTS service_group_targets (
+      id               TEXT PRIMARY KEY,
+      "serviceGroupId" TEXT NOT NULL REFERENCES service_groups(id) ON DELETE CASCADE,
+      "targetId"       TEXT NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+      role             TEXT NOT NULL DEFAULT 'custom',
+      "isCritical"     BOOLEAN NOT NULL DEFAULT false,
+      "displayOrder"   INTEGER NOT NULL DEFAULT 0,
+      "createdAt"      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE ("serviceGroupId", "targetId")
+    );
+  `).catch(() => { });
+    await query(`
+    CREATE INDEX IF NOT EXISTS idx_sgt_group_order
+      ON service_group_targets ("serviceGroupId", "displayOrder");
+  `).catch(() => { });
+    await query(`
+    CREATE INDEX IF NOT EXISTS idx_sgt_target
+      ON service_group_targets ("targetId");
+  `).catch(() => { });
+    // ── Idempotent Migration: Legacy targets."groupName" → service_groups ────
+    try {
+        const { rows: legacyRows } = await query(`SELECT id, TRIM("groupName") AS "groupName"
+       FROM targets
+       WHERE "groupName" IS NOT NULL AND TRIM("groupName") <> ''`);
+        if (legacyRows.length > 0) {
+            const slugify = (name) => name
+                .toLowerCase()
+                .trim()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'group';
+            const { rows: existingGroups } = await query(`SELECT id, name, slug FROM service_groups`);
+            const groupByNameCi = new Map();
+            const usedSlugs = new Set();
+            for (const g of existingGroups) {
+                groupByNameCi.set(g.name.trim().toLowerCase(), g.id);
+                usedSlugs.add(g.slug.toLowerCase());
+            }
+            const nextOrderByGroup = new Map();
+            const { rows: orderRows } = await query(`SELECT "serviceGroupId", COALESCE(MAX("displayOrder"), -1)::int AS "maxOrder"
+         FROM service_group_targets
+         GROUP BY "serviceGroupId"`);
+            for (const r of orderRows) {
+                nextOrderByGroup.set(r.serviceGroupId, Number(r.maxOrder) + 1);
+            }
+            let migratedGroups = 0;
+            let migratedLinks = 0;
+            for (const row of legacyRows) {
+                const cleanName = row.groupName.trim();
+                const key = cleanName.toLowerCase();
+                let groupId = groupByNameCi.get(key);
+                if (!groupId) {
+                    const baseSlug = slugify(cleanName);
+                    let slug = baseSlug;
+                    let suffix = 2;
+                    while (usedSlugs.has(slug)) {
+                        slug = `${baseSlug}-${suffix++}`;
+                    }
+                    groupId = `sg-${crypto.randomUUID()}`;
+                    const { rowCount } = await query(`INSERT INTO service_groups (id, name, slug, description, "healthMode", "sloTarget", "showOnPublicStatus", "tenantId")
+             VALUES ($1, $2, $3, '', 'STRICT', 99.9, true, 'default-tenant')
+             ON CONFLICT DO NOTHING`, [groupId, cleanName, slug]);
+                    if (rowCount && rowCount > 0) {
+                        migratedGroups++;
+                        groupByNameCi.set(key, groupId);
+                        usedSlugs.add(slug);
+                    }
+                    else {
+                        const { rows: found } = await query(`SELECT id FROM service_groups WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1`, [cleanName]);
+                        if (!found[0])
+                            continue;
+                        groupId = found[0].id;
+                        groupByNameCi.set(key, groupId);
+                    }
+                }
+                const displayOrder = nextOrderByGroup.get(groupId) ?? 0;
+                const { rowCount: linkCount } = await query(`INSERT INTO service_group_targets (id, "serviceGroupId", "targetId", role, "isCritical", "displayOrder")
+           VALUES ($1, $2, $3, 'custom', false, $4)
+           ON CONFLICT ("serviceGroupId", "targetId") DO NOTHING`, [`sgt-${crypto.randomUUID()}`, groupId, row.id, displayOrder]);
+                if (linkCount && linkCount > 0) {
+                    migratedLinks++;
+                    nextOrderByGroup.set(groupId, displayOrder + 1);
+                }
+            }
+            if (migratedGroups > 0 || migratedLinks > 0) {
+                console.log(`[DB] Migrated legacy groups: ${migratedGroups} service group(s), ${migratedLinks} monitor link(s).`);
+            }
+        }
+    }
+    catch (err) {
+        console.error('[DB] Legacy group migration error:', err?.message || err);
+    }
     console.log('[DB] Schema ready.');
 }
 // ─── AES-256-GCM Secret Encryption Helpers ────────────────────────────────────
