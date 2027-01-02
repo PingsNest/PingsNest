@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, AlertTriangle, CheckCircle, Clock, Code, ExternalLink, Globe, Copy, CheckCheck, Settings, FileText, Eye, EyeOff, Server, Search, ChevronDown, ChevronUp } from 'lucide-react';
 import { useMonitor } from '../context/MonitorContext';
+import { computeLatencyPercentile } from '../utils/serviceGroupHealth';
 
 interface IncidentItem {
   id: string;
@@ -588,7 +589,16 @@ export const StatusPortal: React.FC = () => {
             {isAllUp ? 'All Systems & Monitored APIs Operational' : isPartial ? 'Partial Performance Degradation Detected' : 'Major System Outage Active'}
           </h3>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-            {upCount} of {totalCount} endpoints are responding normally. Global latency percentile p90 is 34ms.
+            {(() => {
+              const p90 = computeLatencyPercentile(
+                targets.map(t => (typeof t.lastLatency === 'number' ? t.lastLatency : null)),
+                90
+              );
+              const latencyText = p90 !== null
+                ? `Current latency p90 is ${p90} ms.`
+                : 'Insufficient monitoring data for latency percentile.';
+              return `${upCount} of ${totalCount} endpoints are responding normally. ${latencyText}`;
+            })()}
           </p>
         </div>
       </div>

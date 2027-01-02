@@ -62,10 +62,14 @@ function MainAppShell() {
     localStorage.setItem('nova_app_theme', currentTheme);
   }, [currentTheme]);
 
-  const { wsConnected, urlTargets } = useMonitor();
+  const { wsConnected, urlTargets, syncAuthToken } = useMonitor();
 
   // Authentication State
   const [token, setToken] = useState<string | null>(localStorage.getItem('nova_auth_token'));
+
+  useEffect(() => {
+    syncAuthToken(token);
+  }, [token, syncAuthToken]);
   const [authUsername, setAuthUsername] = useState<string | null>(localStorage.getItem('nova_auth_user'));
   const [userRole, setUserRole] = useState<string>(localStorage.getItem('nova_auth_role') || 'admin');
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(localStorage.getItem('nova_auth_must_change') === 'true');
@@ -562,7 +566,6 @@ function MainAppShell() {
       <div className="mobile-nav-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <img src="/logo.png" alt="PingsNest" style={{ height: '36px', width: 'auto', maxWidth: '160px', objectFit: 'contain' }} />
-          <span style={{ fontSize: '11px', fontWeight: 500, padding: '2px 8px', borderRadius: '6px', background: 'var(--bg-panel)', color: 'var(--text-secondary)', border: '1px solid var(--border-main)' }}>Live</span>
         </div>
         <button
           onClick={() => setMobileSidebarOpen(o => !o)}
@@ -595,20 +598,6 @@ function MainAppShell() {
         {/* Brand Logo */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '32px', paddingLeft: '4px', minWidth: 0 }}>
           <img src="/logo.png" alt="PingsNest" style={{ height: '40px', width: 'auto', maxWidth: '196px', objectFit: 'contain' }} />
-          <span
-            className="sidebar-brand-badge"
-            style={{
-              fontSize: '11px',
-              fontWeight: 500,
-              padding: '2px 8px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--bg-panel)',
-              color: 'var(--text-secondary)',
-              border: '1px solid var(--border-main)'
-            }}
-          >
-            Live
-          </span>
         </div>
 
         {/* Tab Selection Navigation */}

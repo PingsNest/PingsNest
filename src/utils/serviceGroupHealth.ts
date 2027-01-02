@@ -165,3 +165,32 @@ export function formatDuration(seconds?: number): string {
   const remMins = mins % 60;
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
+
+/** Computes a linear-interpolated percentile (e.g. 90 for p90). Returns null when no valid samples exist. */
+export function computeLatencyPercentile(samples: Array<number | null | undefined>, percentile: number): number | null {
+  const valid = samples.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  if (valid.length === 0) return null;
+  const idx = (Math.min(100, Math.max(0, percentile)) / 100) * (valid.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return Math.round(valid[lo]);
+  const weight = idx - lo;
+  return Math.round(valid[lo] * (1 - weight) + valid[hi] * weight);
+}
+
+/** Weighted availability % across targets' recentPings. Returns null when zero checks exist. */
+export function computeWeightedUptimeFromPings(
+  targets: Array<{ recentPings?: Array<{ isUp: boolean }> }>
+): { percent: number | null; up: number; total: number } {
+  let up = 0;
+  let total = 0;
+  for (const t of targets) {
+    const pings = t.recentPings || [];
+    for (const p of pings) {
+      total++;
+      if (p.isUp) up++;
+    }
+  }
+  if (total === 0) return { percent: null, up: 0, total: 0 };
+  return { percent: Math.round((up / total) * 10000) / 100, up, total };
+}

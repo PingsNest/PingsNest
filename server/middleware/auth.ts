@@ -1,70 +1,80 @@
 import { Request, Response, NextFunction } from 'express';
 import { query } from '../db.js';
 
+export interface SessionUser {
+  username: string;
+  role: string;
+  permissions: string[];
+  mustChangePassword?: boolean;
+}
+
 export interface AuthenticatedRequest extends Request {
-  user?: {
-    username: string;
-    role: string;
-    permissions: string[];
-  };
+  user?: string;
+  userObj?: SessionUser;
 }
 
 /**
- * Authentication and RBAC Middleware.
- * Validates session token in Authorization header (`Bearer <token>`) or `x-session-token` header.
+ * Validates session token in Authorization header (`Bearer <token>`).
+ * Deletes expired or orphaned sessions and populates `req.user` and `req.userObj`.
  */
-export async function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  const tokenHeader = req.headers['x-session-token'] as string;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : tokenHeader;
-
+  const tokenRaw = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const token = typeof tokenRaw === 'string' ? tokenRaw : '';
   if (!token) {
-    res.status(401).json({ error: 'Authentication required. Missing bearer or session token.' });
+    res.status(401).json({ error: 'Unauthorized. No session token provided.' });
     return;
   }
 
   try {
-    const { rows } = await query(
-      `SELECT s.token, s."expiresAt", u.username, u.role, u.permissions
-       FROM sessions s
-       JOIN users u ON s.username = u.username
-       WHERE s.token = $1 AND s."expiresAt" > NOW()`,
-      [token]
-    );
-
-    if (rows.length === 0) {
-      res.status(401).json({ error: 'Invalid or expired session token.' });
+    const { rows: sessionRows } = await query('SELECT * FROM sessions WHERE token=$1', [token]);
+    const session = sessionRows[0];
+    if (!session) {
+      res.status(401).json({ error: 'Unauthorized. Invalid session token.' });
       return;
     }
-
-    const session = rows[0];
-    req.user = {
-      username: session.username,
-      role: session.role || 'viewer',
-      permissions: Array.isArray(session.permissions) ? session.permissions : []
+    if (new Date() > new Date(session.expiresAt)) {
+      await query('DELETE FROM sessions WHERE token=$1', [token]);
+      res.status(401).json({ error: 'Unauthorized. Session expired.' });
+      return;
+    }
+    const { rows: userRows } = await query(
+      'SELECT username, role, permissions, "mustChangePassword" FROM users WHERE username=$1',
+      [session.username]
+    );
+    if (userRows.length === 0) {
+      await query('DELETE FROM sessions WHERE token=$1', [token]);
+      res.status(401).json({ error: 'Unauthorized. Account no longer exists.' });
+      return;
+    }
+    const user = userRows[0];
+    req.user = session.username;
+    req.userObj = {
+      username: user.username,
+      role: user.role || 'viewer',
+      permissions: Array.isArray(user.permissions) ? user.permissions : [],
+      mustChangePassword: Boolean(user.mustChangePassword),
     };
-
     next();
-  } catch (err: any) {
-    res.status(500).json({ error: 'Authentication verification failed: ' + err.message });
+  } catch (err) {
+    console.error('[Auth Middleware Error]:', err);
+    res.status(500).json({ error: 'Authentication internal server error.' });
   }
 }
 
-/**
- * Require minimum user role (`admin` | `operator` | `viewer`)
- */
-export function requireRole(allowedRoles: string[]) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    if (!req.user) {
-      res.status(401).json({ error: 'Unauthenticated' });
-      return;
-    }
+export function requireOperator(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const role = req.userObj?.role;
+  if (role !== 'admin' && role !== 'operator') {
+    res.status(403).json({ error: 'Forbidden. Operator or Admin privileges required.' });
+    return;
+  }
+  next();
+}
 
-    if (!allowedRoles.includes(req.user.role)) {
-      res.status(403).json({ error: `Forbidden. Role '${req.user.role}' lacks required authorization.` });
-      return;
-    }
-
-    next();
-  };
+export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (req.userObj?.role !== 'admin') {
+    res.status(403).json({ error: 'Forbidden. Admin privileges required.' });
+    return;
+  }
+  next();
 }

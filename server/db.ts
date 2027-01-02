@@ -93,6 +93,7 @@ export async function initDb(): Promise<void> {
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "tlsVersion" TEXT;`).catch(() => {});
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "cipherSuite" TEXT;`).catch(() => {});
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "certSanDomains" JSONB DEFAULT '[]';`).catch(() => {});
+  await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "lastSslAlertDays" INTEGER;`).catch(() => {});
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "suppressAlertsUntil" TIMESTAMPTZ;`).catch(() => {});
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "assertions" JSONB DEFAULT '[]';`).catch(() => {});
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "ignoredStatusCodes" TEXT;`).catch(() => {});
@@ -252,9 +253,7 @@ export async function initDb(): Promise<void> {
     END $$;
   `).catch(() => {});
 
-  // ── TimescaleDB hypertable for gateway logs ───────────────────────────────
-  // ── Alert firing history ──────────────────────────────────────────────────
-  // ── Multi-Account AWS Connections Table ─────────────────────────────────────
+  // ── Multi-tenant & synthetic check schema migrations ──────────────────────
   await query(`ALTER TABLE targets ADD COLUMN IF NOT EXISTS "tenantId" TEXT NOT NULL DEFAULT 'default-tenant';`).catch(() => {});
   await query(`ALTER TABLE pings ADD COLUMN IF NOT EXISTS "tenantId" TEXT NOT NULL DEFAULT 'default-tenant';`).catch(() => {});
   await query(`ALTER TABLE pings ADD COLUMN IF NOT EXISTS "traceId" TEXT;`).catch(() => {});

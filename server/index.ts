@@ -35,7 +35,15 @@ import {
   getServiceGroupSlo,
   getServiceGroupIncidents,
   getPublicServiceGroups,
+  filterPublicTargets,
+  computeWeightedPortfolioSla,
+  getLatencyPercentiles,
 } from './serviceGroups.js';
+import {
+  checkSslAlertThreshold,
+  parseSanDomains,
+  timedHttpProbe,
+} from './diagnostics.js';
 import {
   getSlaSettings,
   saveSlaSettings,
@@ -43,10 +51,11 @@ import {
   generateSlaReport,
   isValidIsoDate,
 } from './slaSettings.js';
-import { initWebSocketServer, broadcastAlert, broadcastUrlTargetPing, getClientCount } from './ws.js';
+import { initWebSocketServer, broadcastAlert, broadcastUrlTargetPing, broadcastPublicTargetPing, getClientCount } from './ws.js';
 import { metricsRegistry } from './metrics.js';
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { rateLimiterMiddleware } from './middleware/rateLimiter.js';
+import { requireAuth, requireOperator, requireAdmin } from './middleware/auth.js';
 import { hashPassword, verifyPassword, dummyPasswordVerify, escapeHtml, escapeRegExp, sanitizeLogValue, MASKED_SECRET, isMaskedOrEmpty, validateOutboundUrl, safeFetch, readBodyWithLimit, sanitizeCustomHeaders, validateLogoUrl, checkLoginRateLimit, recordLoginFailure, clearLoginFailures, redactConnectionUri } from './security.js';
 
 
@@ -519,6 +528,11 @@ interface UrlTarget {
   tcpLatency?: number;
   tlsLatency?: number;
   ttfbLatency?: number;
+  tlsVersion?: string;
+  cipherSuite?: string;
+  certIssuer?: string;
+  certSanDomains?: string[];
+  lastSslAlertDays?: number | null;
   ignoredStatusCodes?: string;
   showOnPublicStatus?: boolean;
 }
@@ -570,6 +584,15 @@ async function loadTargets(forceRefresh = false): Promise<UrlTarget[]> {
       status: r.status, timeout: r.timeout, retries: r.retries, retryInterval: r.retryInterval,
       group: r.groupName || undefined, certExpiryDate: r.certExpiryDate || undefined,
       certExpDays: typeof r.certExpDays === 'number' ? r.certExpDays : undefined,
+      certIssuer: r.certIssuer || undefined,
+      tlsVersion: r.tlsVersion || undefined,
+      cipherSuite: r.cipherSuite || undefined,
+      certSanDomains: Array.isArray(r.certSanDomains) ? r.certSanDomains : [],
+      lastSslAlertDays: typeof r.lastSslAlertDays === 'number' ? r.lastSslAlertDays : null,
+      dnsLatency: typeof r.dnsLatency === 'number' ? r.dnsLatency : undefined,
+      tcpLatency: typeof r.tcpLatency === 'number' ? r.tcpLatency : undefined,
+      tlsLatency: typeof r.tlsLatency === 'number' ? r.tlsLatency : undefined,
+      ttfbLatency: typeof r.ttfbLatency === 'number' ? r.ttfbLatency : undefined,
       lastCheck: r.lastCheck || undefined, lastStatusCode: typeof r.lastStatusCode === 'number' ? r.lastStatusCode : undefined,
       lastStatusText: r.lastStatusText || undefined, lastLatency: typeof r.lastLatency === 'number' ? r.lastLatency : undefined,
       isUp: typeof r.isUp === 'boolean' ? r.isUp : undefined,
@@ -590,14 +613,19 @@ async function loadTargets(forceRefresh = false): Promise<UrlTarget[]> {
 async function saveTarget(t: UrlTarget): Promise<void> {
   invalidateTargetsCache();
   await query(
-    `INSERT INTO targets (id, name, url, interval, method, headers, body, "bodyEncoding", status, timeout, retries, "retryInterval", "groupName", "certExpiryDate", "certExpDays", "lastCheck", "lastStatusCode", "lastStatusText", "lastLatency", "isUp", "recentPings", steps, "ignoredStatusCodes", assertions, "suppressAlertsUntil", "showOnPublicStatus")
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+    `INSERT INTO targets (id, name, url, interval, method, headers, body, "bodyEncoding", status, timeout, retries, "retryInterval", "groupName", "certExpiryDate", "certExpDays", "certIssuer", "tlsVersion", "cipherSuite", "certSanDomains", "lastSslAlertDays", "dnsLatency", "tcpLatency", "tlsLatency", "ttfbLatency", "lastCheck", "lastStatusCode", "lastStatusText", "lastLatency", "isUp", "recentPings", steps, "ignoredStatusCodes", assertions, "suppressAlertsUntil", "showOnPublicStatus")
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)
      ON CONFLICT (id) DO UPDATE SET
        name=EXCLUDED.name, url=EXCLUDED.url, interval=EXCLUDED.interval, method=EXCLUDED.method,
        headers=EXCLUDED.headers, body=EXCLUDED.body, "bodyEncoding"=EXCLUDED."bodyEncoding",
        status=EXCLUDED.status, timeout=EXCLUDED.timeout, retries=EXCLUDED.retries,
        "retryInterval"=EXCLUDED."retryInterval", "groupName"=EXCLUDED."groupName",
        "certExpiryDate"=EXCLUDED."certExpiryDate", "certExpDays"=EXCLUDED."certExpDays",
+       "certIssuer"=EXCLUDED."certIssuer", "tlsVersion"=EXCLUDED."tlsVersion",
+       "cipherSuite"=EXCLUDED."cipherSuite", "certSanDomains"=EXCLUDED."certSanDomains",
+       "lastSslAlertDays"=EXCLUDED."lastSslAlertDays",
+       "dnsLatency"=EXCLUDED."dnsLatency", "tcpLatency"=EXCLUDED."tcpLatency",
+       "tlsLatency"=EXCLUDED."tlsLatency", "ttfbLatency"=EXCLUDED."ttfbLatency",
        "lastCheck"=EXCLUDED."lastCheck", "lastStatusCode"=EXCLUDED."lastStatusCode",
        "lastStatusText"=EXCLUDED."lastStatusText", "lastLatency"=EXCLUDED."lastLatency",
        "isUp"=EXCLUDED."isUp", "recentPings"=EXCLUDED."recentPings", steps=EXCLUDED.steps,
@@ -607,7 +635,11 @@ async function saveTarget(t: UrlTarget): Promise<void> {
        "showOnPublicStatus"=EXCLUDED."showOnPublicStatus"`,
     [t.id, t.name, t.url, t.interval, t.method, t.headers || null, t.body || null,
     t.bodyEncoding || 'JSON', t.status, t.timeout || 48, t.retries || 0, t.retryInterval || 60,
-    t.group || null, t.certExpiryDate || null, t.certExpDays ?? null, t.lastCheck || null,
+    t.group || null, t.certExpiryDate || null, t.certExpDays ?? null,
+    t.certIssuer || null, t.tlsVersion || null, t.cipherSuite || null,
+    JSON.stringify(t.certSanDomains || []), t.lastSslAlertDays ?? null,
+    t.dnsLatency ?? null, t.tcpLatency ?? null, t.tlsLatency ?? null, t.ttfbLatency ?? null,
+    t.lastCheck || null,
     t.lastStatusCode ?? null, t.lastStatusText || null, t.lastLatency ?? null,
     typeof t.isUp === 'boolean' ? t.isUp : null,
     JSON.stringify(t.recentPings || []),
@@ -663,22 +695,37 @@ if (fs.existsSync(TARGETS_PATH)) {
   })();
 }
 
-// â”€â”€â”€ In-memory SSL cert cache (24h TTL) â€” certs change at most every 90 days â”€â”€
-const _certCache = new Map<string, { expiry: Date | null; issuer: string | null; fetchedAt: number }>();
+interface CertDetails {
+  expiry: Date | null;
+  issuer: string | null;
+  tlsVersion: string | null;
+  cipherSuite: string | null;
+  sanDomains: string[];
+}
+
+// ─── In-memory SSL cert cache (24h TTL) — certs change at most every 90 days ──
+const _certCache = new Map<string, CertDetails & { fetchedAt: number }>();
 const CERT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
-// Helper: Certificate details (cached per hostname)
-function getCertificateDetails(urlStr: string): Promise<{ expiry: Date | null; issuer: string | null }> {
+// Helper: Certificate & TLS metadata details (cached per hostname)
+function getCertificateDetails(urlStr: string): Promise<CertDetails> {
+  const empty: CertDetails = { expiry: null, issuer: null, tlsVersion: null, cipherSuite: null, sanDomains: [] };
   return new Promise((resolve) => {
     try {
       const parsed = new URL(urlStr);
-      if (parsed.protocol !== 'https:') return resolve({ expiry: null, issuer: null });
+      if (parsed.protocol !== 'https:') return resolve(empty);
       validateOutboundUrl(urlStr).then((chk) => {
-        if (!chk.ok) return resolve({ expiry: null, issuer: null });
+        if (!chk.ok) return resolve(empty);
         const cacheKey = `${parsed.hostname}:${parsed.port || 443}`;
         const cached = _certCache.get(cacheKey);
         if (cached && (Date.now() - cached.fetchedAt) < CERT_CACHE_TTL_MS) {
-          return resolve({ expiry: cached.expiry, issuer: cached.issuer });
+          return resolve({
+            expiry: cached.expiry,
+            issuer: cached.issuer,
+            tlsVersion: cached.tlsVersion,
+            cipherSuite: cached.cipherSuite,
+            sanDomains: cached.sanDomains,
+          });
         }
         // Metadata-only TLS handshake so expired/self-signed certs can still be inspected
         // without sending any HTTP request or reading application data.
@@ -695,29 +742,42 @@ function getCertificateDetails(urlStr: string): Promise<{ expiry: Date | null; i
               const expiry = cert.valid_to ? new Date(cert.valid_to) : null;
               const rawIssuer = cert.issuer ? (cert.issuer.O || cert.issuer.CN || 'Verified SSL Authority') : null;
               const issuer = Array.isArray(rawIssuer) ? rawIssuer.join(', ') : (rawIssuer ? String(rawIssuer) : null);
-              _certCache.set(cacheKey, { expiry, issuer, fetchedAt: Date.now() });
+              const tlsVersion = typeof socket.getProtocol === 'function' ? socket.getProtocol() || null : null;
+              const cipher = typeof socket.getCipher === 'function' ? socket.getCipher() : null;
+              const cipherSuite = cipher?.name || null;
+              const sanDomains = parseSanDomains((cert as any).subjectaltname);
+              const details: CertDetails = { expiry, issuer, tlsVersion, cipherSuite, sanDomains };
+              _certCache.set(cacheKey, { ...details, fetchedAt: Date.now() });
               socket.destroy();
-              resolve({ expiry, issuer });
+              resolve(details);
               return;
             }
           } catch {}
           socket.destroy();
-          resolve({ expiry: null, issuer: null });
+          resolve(empty);
         });
-        socket.on('error', () => { socket.destroy(); resolve({ expiry: null, issuer: null }); });
-        socket.on('timeout', () => { socket.destroy(); resolve({ expiry: null, issuer: null }); });
-      }).catch(() => resolve({ expiry: null, issuer: null }));
+        socket.on('error', () => { socket.destroy(); resolve(empty); });
+        socket.on('timeout', () => { socket.destroy(); resolve(empty); });
+      }).catch(() => resolve(empty));
       return;
-    } catch { resolve({ expiry: null, issuer: null }); }
+    } catch { resolve(empty); }
   });
 }
 
-// Helper: Ping a target with outage tracking
+// Helper: Ping a target with outage tracking, timing waterfall, and SSL expiry alerts
 async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
   const startTime = Date.now();
   let statusCode = 0, statusText = 'Timeout/Failed', isUp = false, latency = 0;
   let certExpiryDate = target.certExpiryDate, certExpDays = target.certExpDays;
-  let certIssuer: string | null = (target as any).certIssuer || null;
+  let certIssuer: string | undefined = target.certIssuer;
+  let tlsVersion: string | undefined = target.tlsVersion;
+  let cipherSuite: string | undefined = target.cipherSuite;
+  let certSanDomains: string[] = target.certSanDomains || [];
+  let lastSslAlertDays: number | null = typeof target.lastSslAlertDays === 'number' ? target.lastSslAlertDays : null;
+  let dnsLatency: number | undefined;
+  let tcpLatency: number | undefined;
+  let tlsLatency: number | undefined;
+  let ttfbLatency: number | undefined;
 
   if (target.url.startsWith('https://')) {
     try {
@@ -729,6 +789,9 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
         certExpDays = Math.ceil((new Date(certExpiryDate).getTime() - Date.now()) / 86400000);
       }
       if (details.issuer) certIssuer = details.issuer;
+      if (details.tlsVersion) tlsVersion = details.tlsVersion;
+      if (details.cipherSuite) cipherSuite = details.cipherSuite;
+      if (details.sanDomains.length > 0) certSanDomains = details.sanDomains;
     } catch (err) { console.warn('[SSL Check Error]:', err); }
   }
 
@@ -767,7 +830,7 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
         const stepTimeoutId = setTimeout(() => stepController.abort(), (step.timeout || 15) * 1000);
         const res = await safeFetch(stepUrl, {
           method: step.method || 'GET',
-          headers: { 'User-Agent': 'API-Gateway-Monitor-Synthetics/1.0', ...parsedHeaders },
+          headers: { 'User-Agent': 'PingsNest-Synthetics/1.0', ...parsedHeaders },
           body: (step.method !== 'GET' && step.method !== 'HEAD' && stepBody) ? stepBody : undefined,
           signal: stepController.signal
         });
@@ -835,29 +898,40 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
     statusText = stepResults.map(s => `${s.stepName}: ${s.statusText || 'OK'}`).join(' | ');
   } else {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), (target.timeout || 48) * 1000);
       let parsedHeaders: Record<string, string> = {};
       if (target.headers) { try { parsedHeaders = sanitizeCustomHeaders(JSON.parse(target.headers)); } catch { } }
       if (target.body && target.method !== 'GET' && target.method !== 'HEAD') {
         const hasContentType = Object.keys(parsedHeaders).some(k => k.toLowerCase() === 'content-type');
         if (!hasContentType) parsedHeaders['Content-Type'] = target.bodyEncoding === 'XML' ? 'application/xml' : target.bodyEncoding === 'TEXT' ? 'text/plain' : 'application/json';
       }
-      const response = await safeFetch(target.url, { method: target.method, headers: { 'User-Agent': 'API-Gateway-Monitor-Uptime/1.0', ...parsedHeaders }, body: target.method !== 'GET' && target.method !== 'HEAD' && target.body ? target.body : undefined, signal: controller.signal });
-      clearTimeout(timeoutId);
-      latency = Date.now() - startTime; statusCode = response.status; statusText = response.statusText;
-      const resText = await readBodyWithLimit(response, 1024 * 1024);
+      const probe = await timedHttpProbe(target.url, {
+        method: target.method,
+        headers: { 'User-Agent': 'PingsNest-Uptime/1.0', ...parsedHeaders },
+        body: target.method !== 'GET' && target.method !== 'HEAD' && target.body ? target.body : undefined,
+        timeoutMs: (target.timeout || 48) * 1000,
+        maxBytes: 1024 * 1024,
+      });
+      latency = probe.timings.totalLatency || (Date.now() - startTime);
+      dnsLatency = probe.timings.dnsLatency ?? undefined;
+      tcpLatency = probe.timings.tcpLatency ?? undefined;
+      tlsLatency = probe.timings.tlsLatency ?? undefined;
+      ttfbLatency = probe.timings.ttfbLatency ?? undefined;
+      if (probe.tlsVersion) tlsVersion = probe.tlsVersion;
+      if (probe.cipherSuite) cipherSuite = probe.cipherSuite;
+      statusCode = probe.statusCode;
+      statusText = probe.statusText;
+      const resText = probe.body;
 
       const statusIgnored = isStatusCodeIgnored(statusCode, target.ignoredStatusCodes);
-      isUp = response.ok || (response.status >= 200 && response.status < 400) || statusIgnored;
-      if (statusIgnored && !response.ok) {
+      isUp = probe.ok || (statusCode >= 200 && statusCode < 400) || statusIgnored;
+      if (statusIgnored && !probe.ok) {
         statusText = `OK (Ignored ${statusCode})`;
       }
 
       // Evaluate Synthetic Assertion Rules
       if (isUp && target.assertions && Array.isArray(target.assertions) && target.assertions.length > 0) {
         const { evaluateSyntheticAssertions } = await import('./syntheticAssertions.js');
-        const { allPassed, results } = evaluateSyntheticAssertions(statusCode, Object.fromEntries(response.headers.entries()), resText, target.assertions);
+        const { allPassed, results } = evaluateSyntheticAssertions(statusCode, probe.headers, resText, target.assertions);
         if (!allPassed) {
           isUp = false;
           const failedRule = results.find(r => !r.passed);
@@ -867,11 +941,11 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
     } catch (e: any) { latency = Date.now() - startTime; statusText = e.message || 'Connection Error'; statusCode = e.name === 'AbortError' ? 504 : 500; isUp = false; }
   }
 
-
   try {
     await query(
-      `INSERT INTO pings ("targetId", timestamp, "statusCode", latency, "isUp", "statusText") VALUES ($1, NOW(), $2, $3, $4, $5)`,
-      [target.id, statusCode, latency, isUp, statusText]
+      `INSERT INTO pings ("targetId", timestamp, "statusCode", latency, "isUp", "statusText", "dnsLatency", "tcpLatency", "tlsLatency", "ttfbLatency")
+       VALUES ($1, NOW(), $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [target.id, statusCode, latency, isUp, statusText, dnsLatency ?? null, tcpLatency ?? null, tlsLatency ?? null, ttfbLatency ?? null]
     );
   } catch (err) { console.error('[URL Monitor] Failed to archive ping:', err); }
 
@@ -968,13 +1042,49 @@ async function pingTarget(target: UrlTarget): Promise<UrlTarget> {
         durationSec
       }).catch(err => console.error('[URL Recovery Alert Dispatch Error]:', err));
     }
+
+    // ── SSL Expiry Warning Alerts (30d / 14d / 7d / 1d thresholds) ─────────
+    if (typeof certExpDays === 'number' && !isMaintenanceMuted) {
+      const sslDecision = checkSslAlertThreshold(certExpDays, lastSslAlertDays);
+      if (sslDecision.resetLastAlertDays) {
+        lastSslAlertDays = null;
+      } else if (sslDecision.shouldAlert && sslDecision.threshold !== null) {
+        lastSslAlertDays = sslDecision.threshold;
+        await dispatchUrlMonitorAlert({
+          targetId: target.id,
+          targetName: target.name,
+          targetUrl: target.url,
+          eventType: 'ssl_warning',
+          certExpDays,
+        }).catch(err => console.error('[SSL Warning Alert Dispatch Error]:', err));
+      }
+    }
   } catch (incErr) {
     console.error('[URL Incident Error]:', incErr);
   }
 
   const recent = [...(target.recentPings || []), { isUp, latency, timestamp: new Date().toISOString() }].slice(-50);
 
-  return { ...target, lastCheck: new Date().toISOString(), lastStatusCode: statusCode, lastStatusText: statusText, lastLatency: latency, isUp, certExpiryDate, certExpDays, certIssuer: certIssuer || undefined, recentPings: recent } as any;
+  return {
+    ...target,
+    lastCheck: new Date().toISOString(),
+    lastStatusCode: statusCode,
+    lastStatusText: statusText,
+    lastLatency: latency,
+    isUp,
+    certExpiryDate,
+    certExpDays,
+    certIssuer,
+    tlsVersion,
+    cipherSuite,
+    certSanDomains,
+    lastSslAlertDays,
+    dnsLatency,
+    tcpLatency,
+    tlsLatency,
+    ttfbLatency,
+    recentPings: recent,
+  };
 }
 
 async function pingTargetWithRetries(target: UrlTarget): Promise<UrlTarget> {
@@ -996,48 +1106,7 @@ async function pingTargetWithRetries(target: UrlTarget): Promise<UrlTarget> {
   return result;
 }
 
-// â”€â”€â”€ Authentication Middleware â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-function requireOperator(req: any, res: any, next: any) {
-  const role = req.userObj?.role;
-  if (role !== 'admin' && role !== 'operator') {
-    return res.status(403).json({ error: 'Forbidden. Operator or Admin privileges required.' });
-  }
-  next();
-}
-
-async function requireAuth(req: any, res: any, next: any) {
-  const authHeader = req.headers.authorization;
-  const tokenRaw = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const token = typeof tokenRaw === 'string' ? tokenRaw : '';
-  if (!token) return res.status(401).json({ error: 'Unauthorized. No session token provided.' });
-  try {
-    const { rows: sessionRows } = await query('SELECT * FROM sessions WHERE token=$1', [token]);
-    const session = sessionRows[0];
-    if (!session) return res.status(401).json({ error: 'Unauthorized. Invalid session token.' });
-    if (new Date() > new Date(session.expiresAt)) {
-      await query('DELETE FROM sessions WHERE token=$1', [token]);
-      return res.status(401).json({ error: 'Unauthorized. Session expired.' });
-    }
-    const { rows: userRows } = await query('SELECT username, role, permissions, "mustChangePassword" FROM users WHERE username=$1', [session.username]);
-    if (userRows.length === 0) {
-      await query('DELETE FROM sessions WHERE token=$1', [token]);
-      return res.status(401).json({ error: 'Unauthorized. Account no longer exists.' });
-    }
-    const user = userRows[0];
-    req.user = session.username;
-    req.userObj = user;
-    next();
-  } catch (err) { console.error('[Auth Middleware Error]:', err); return res.status(500).json({ error: 'Authentication internal server error.' }); }
-}
-
-function requireAdmin(req: any, res: any, next: any) {
-  if (req.userObj?.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden. Admin privileges required.' });
-  }
-  next();
-}
-
-// â”€â”€â”€ Authentication Routes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Authentication Routes ──────────────────────────────────────────────────
 app.post('/api/auth/login', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) return res.status(400).json({ error: 'Missing username or password' });
@@ -1606,10 +1675,48 @@ app.get('/api/service-groups/:id/incidents', requireAuth, async (req, res) => {
 app.get('/api/url-monitor/history/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
   try {
-    const { rows } = await query(`SELECT timestamp, "statusCode", latency, "isUp" FROM pings WHERE "targetId"=$1 ORDER BY timestamp DESC LIMIT 50`, [id]);
-    const history = rows.map(r => ({ timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : r.timestamp, statusCode: r.statusCode, latency: r.latency, isUp: r.isUp })).reverse();
+    const { rows } = await query(
+      `SELECT timestamp, "statusCode", latency, "isUp", "dnsLatency", "tcpLatency", "tlsLatency", "ttfbLatency"
+       FROM pings WHERE "targetId"=$1 ORDER BY timestamp DESC LIMIT 50`,
+      [id]
+    );
+    const history = rows
+      .map(r => ({
+        timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : r.timestamp,
+        statusCode: r.statusCode,
+        latency: r.latency,
+        isUp: r.isUp,
+        dnsLatency: typeof r.dnsLatency === 'number' ? r.dnsLatency : null,
+        tcpLatency: typeof r.tcpLatency === 'number' ? r.tcpLatency : null,
+        tlsLatency: typeof r.tlsLatency === 'number' ? r.tlsLatency : null,
+        ttfbLatency: typeof r.ttfbLatency === 'number' ? r.ttfbLatency : null,
+      }))
+      .reverse();
     res.json({ history });
   } catch { res.json({ history: [] }); }
+});
+
+app.get('/api/url-monitor/percentiles/:id', requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const rawHours = Number.parseInt(String(req.query.hours || '24'), 10);
+  const hours = Number.isInteger(rawHours) && rawHours >= 1 && rawHours <= 720 ? rawHours : 24;
+  try {
+    const percentiles = await getLatencyPercentiles([id], hours);
+    res.json({ targetId: id, hours, percentiles });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to compute latency percentiles' });
+  }
+});
+
+// Static route MUST be registered before dynamic :id route
+app.get('/api/url-monitor/incidents/all', requireAuth, async (_req, res) => {
+  try {
+    const { rows } = await query(
+      `SELECT id, "targetId", "targetName", "targetUrl", "startedAt", "endedAt", "durationSec", "statusCode", "errorReason", "isResolved"
+       FROM url_incidents ORDER BY "startedAt" DESC LIMIT 50`
+    );
+    res.json({ incidents: rows });
+  } catch { res.json({ incidents: [] }); }
 });
 
 app.get('/api/url-monitor/incidents/:id', requireAuth, async (req, res) => {
@@ -1619,16 +1726,6 @@ app.get('/api/url-monitor/incidents/:id', requireAuth, async (req, res) => {
       `SELECT id, "targetId", "targetName", "targetUrl", "startedAt", "endedAt", "durationSec", "statusCode", "errorReason", "isResolved"
        FROM url_incidents WHERE "targetId"=$1 ORDER BY "startedAt" DESC LIMIT 20`,
       [id]
-    );
-    res.json({ incidents: rows });
-  } catch { res.json({ incidents: [] }); }
-});
-
-app.get('/api/url-monitor/incidents/all', requireAuth, async (_req, res) => {
-  try {
-    const { rows } = await query(
-      `SELECT id, "targetId", "targetName", "targetUrl", "startedAt", "endedAt", "durationSec", "statusCode", "errorReason", "isResolved"
-       FROM url_incidents ORDER BY "startedAt" DESC LIMIT 50`
     );
     res.json({ incidents: rows });
   } catch { res.json({ incidents: [] }); }
@@ -2013,7 +2110,21 @@ function generateSvgBadge(label: string, value: string, colorHex: string): strin
 </svg>`;
 }
 
-// ——— Public Live SVG Status Badge Service Endpoint ———————————————————————
+// Shared helper: loads public visibility allowlist from status_portal_settings
+async function loadPublicAllowedTargetIds(): Promise<Set<string> | null> {
+  try {
+    const { rows } = await query('SELECT "visibleTargetIds" FROM status_portal_settings WHERE id = $1', ['default']);
+    if (rows.length === 0 || !rows[0].visibleTargetIds) return null;
+    let parsed = rows[0].visibleTargetIds;
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed); } catch { return null; }
+    }
+    if (Array.isArray(parsed)) return new Set(parsed);
+  } catch {}
+  return null;
+}
+
+// ——— Public Live SVG Status Badge Service Endpoint (strictly public-visible targets) —
 app.get([
   '/api/status/badge/all.svg', '/api/status/badge/all',
   '/api/status/badge/:id.svg', '/api/status/badge/:id',
@@ -2024,28 +2135,37 @@ app.get([
   const badgeType = (req.query.type as string) || 'uptime';
   const labelParam = (req.query.label as string) || '';
 
+  res.setHeader('Content-Type', 'image/svg+xml');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+
   try {
-    const targets = await loadTargets();
+    const [allTargets, allowedIds] = await Promise.all([
+      loadTargets(),
+      loadPublicAllowedTargetIds(),
+    ]);
+    const publicTargets = filterPublicTargets(allTargets, allowedIds);
 
     if (id === 'all' || req.path.includes('/badge/all')) {
-      const totalCount = targets.length;
-      const upCount = targets.filter(t => t.isUp !== false).length;
-      const isAllUp = totalCount === 0 || upCount === totalCount;
-      const ratio = totalCount > 0 ? ((upCount / totalCount) * 100).toFixed(1) : '100';
+      const totalCount = publicTargets.length;
+      if (totalCount === 0) {
+        return res.send(generateSvgBadge(labelParam || 'pingsnest', 'no data', '#9f9f9f'));
+      }
+      const checkedTargets = publicTargets.filter(t => t.lastCheck && typeof t.isUp === 'boolean');
+      if (checkedTargets.length === 0) {
+        return res.send(generateSvgBadge(labelParam || 'pingsnest', 'no data', '#9f9f9f'));
+      }
+      const upCount = checkedTargets.filter(t => t.isUp === true).length;
+      const isAllUp = upCount === checkedTargets.length;
+      const ratio = ((upCount / checkedTargets.length) * 100).toFixed(1);
       const label = labelParam || 'pingsnest';
-      const value = isAllUp ? `${ratio}% operational` : `${upCount}/${totalCount} operational`;
+      const value = isAllUp ? `${ratio}% operational` : `${upCount}/${checkedTargets.length} operational`;
       const color = isAllUp ? '#4c1' : upCount > 0 ? '#dfb317' : '#e05d44';
-
-      res.setHeader('Content-Type', 'image/svg+xml');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
       return res.send(generateSvgBadge(label, value, color));
     }
 
-    const target = targets.find(t => t.id === id);
+    const target = publicTargets.find(t => t.id === id);
     if (!target) {
-      res.setHeader('Content-Type', 'image/svg+xml');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
-      return res.send(generateSvgBadge(labelParam || 'monitor', 'not found', '#e05d44'));
+      return res.status(404).send(generateSvgBadge(labelParam || 'monitor', 'not found', '#64748b'));
     }
 
     let label = labelParam;
@@ -2054,16 +2174,26 @@ app.get([
 
     if (badgeType === 'status') {
       label = label || 'status';
-      value = target.isUp ? `up (${target.lastStatusCode || 200})` : `down (${target.lastStatusCode || 500})`;
-      color = target.isUp ? '#4c1' : '#e05d44';
+      if (!target.lastCheck || typeof target.isUp !== 'boolean') {
+        value = 'no data';
+        color = '#9f9f9f';
+      } else {
+        value = target.isUp ? `up (${target.lastStatusCode || 200})` : `down (${target.lastStatusCode || 500})`;
+        color = target.isUp ? '#4c1' : '#e05d44';
+      }
     } else if (badgeType === 'latency' || badgeType === 'response') {
       label = label || 'response';
-      const lat = target.lastLatency || 0;
-      value = `${lat} ms`;
-      color = lat === 0 ? '#9f9f9f' : lat < 300 ? '#4c1' : lat < 1000 ? '#dfb317' : '#e05d44';
+      const lat = typeof target.lastLatency === 'number' ? target.lastLatency : null;
+      if (lat === null) {
+        value = 'n/a';
+        color = '#9f9f9f';
+      } else {
+        value = `${lat} ms`;
+        color = lat < 300 ? '#4c1' : lat < 1000 ? '#dfb317' : '#e05d44';
+      }
     } else if (badgeType === 'ssl') {
       label = label || 'ssl cert';
-      if (target.certExpDays !== undefined) {
+      if (typeof target.certExpDays === 'number') {
         value = `${target.certExpDays} days`;
         color = target.certExpDays > 30 ? '#4c1' : target.certExpDays > 10 ? '#dfb317' : '#e05d44';
       } else {
@@ -2071,8 +2201,7 @@ app.get([
         color = '#9f9f9f';
       }
     } else {
-      // Uptime from 3-tier rollups -- raw pings only kept 2 days, so
-      // direct pings query returns 0% for 30d/90d/1y badges without this fix.
+      // Uptime from 3-tier rollups -- raw pings only kept 2 days
       const periodParam = (req.query.period || req.query.range || '').toString().toLowerCase();
       let periodKey: '24h' | '7d' | '1m' | '3m' | '6m' | '1y' | '2y' = '24h';
       let defaultLabel = 'uptime (24h)';
@@ -2093,18 +2222,20 @@ app.get([
 
       label = label || defaultLabel;
       const slaResult = await getSlaFromRollups(id);
-      const period    = slaResult[periodKey];
-      const ratio     = period.total > 0 ? period.ratio : (target.isUp ? 100 : 0);
-      value = `${ratio.toFixed(1)}%`;
-      color = ratio >= 99.0 ? '#4c1' : ratio >= 95.0 ? '#dfb317' : '#e05d44';
+      const period = slaResult[periodKey];
+      if (period.total === 0) {
+        value = 'no data';
+        color = '#9f9f9f';
+      } else {
+        const ratio = period.ratio;
+        value = `${ratio.toFixed(1)}%`;
+        color = ratio >= 99.0 ? '#4c1' : ratio >= 95.0 ? '#dfb317' : '#e05d44';
+      }
     }
 
-    res.setHeader('Content-Type', 'image/svg+xml');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
     return res.send(generateSvgBadge(label, value, color));
-  } catch (err) {
-    res.setHeader('Content-Type', 'image/svg+xml');
-    return res.send(generateSvgBadge('error', '500', '#e05d44'));
+  } catch {
+    return res.status(500).send(generateSvgBadge('error', '500', '#e05d44'));
   }
 });
 
@@ -2173,7 +2304,7 @@ app.all('/api/url-monitor/report/pdf/:id', requireAuth, async (req, res) => {
       } catch (err) { console.error('[PDF] Logo render failed:', err); }
     }
 
-    const orgTitle = companyName ? companyName.toUpperCase() : 'PINGSNES ENTERPRISE TELEMETRY';
+    const orgTitle = companyName ? companyName.toUpperCase() : 'PINGSNEST ENTERPRISE TELEMETRY';
     doc.fillColor('#38BDF8').fontSize(14).font('Helvetica-Bold').text(orgTitle, textLeftMargin, 22, { lineBreak: false });
     doc.fillColor('#FFFFFF').fontSize(11).font('Helvetica-Bold').text('SERVICE LEVEL AGREEMENT (SLA) AUDIT REPORT', textLeftMargin, 40, { lineBreak: false });
     doc.fillColor('#94A3B8').fontSize(8).font('Helvetica').text(`REF: ${docRef}  |  CLASSIFICATION: OFFICIAL AUDIT RECORD  |  DATE: ${now.toUTCString()}`, textLeftMargin, 58, { lineBreak: false });
@@ -2261,13 +2392,14 @@ app.all('/api/url-monitor/report/pdf/:id', requireAuth, async (req, res) => {
     const certY = certBoxY + 8;
     doc.fillColor('#0F172A').fontSize(8.5).font('Helvetica-Bold').text('AUDIT ATTESTATION & COMPLIANCE STATEMENT', 50, certY, { lineBreak: false });
     doc.fillColor('#64748B').fontSize(7.5).font('Helvetica').text(
-      'This document certifies that the service level agreement metrics, response latencies, and availability checks presented herein have been immutably logged in TimescaleDB database storage and verified by PingsNest Automated Uptime Engine.',
+      'This document certifies that the service level agreement metrics, response latencies, and availability checks presented herein were compiled from PostgreSQL monitoring and rollup storage by the PingsNest Automated Uptime Engine.',
       50, certY + 14, { width: 495, align: 'justify' }
     );
-    doc.fillColor('#0284C7').fontSize(7.5).font('Helvetica-Bold').text(`VERIFIED BY: PINGSNES ENTERPRISE ENGINE  |  DIGITAL HASH: ${crypto.createHash('md5').update(docRef + target.id).digest('hex').toUpperCase()}`, 50, certY + 42, { lineBreak: false });
+    const singleDigest = crypto.createHash('sha256').update(`${docRef}:${target.id}:${now.toISOString()}`).digest('hex').slice(0, 32).toUpperCase();
+    doc.fillColor('#0284C7').fontSize(7.5).font('Helvetica-Bold').text(`VERIFIED BY: PINGSNEST  |  SHA-256: ${singleDigest}`, 50, certY + 42, { lineBreak: false });
 
     // Footer page number
-    doc.fillColor('#94A3B8').fontSize(7.5).font('Helvetica').text('Page 1 of 1  •  PingsNest API Gateway & URL Uptime Monitoring System', 40, 785, { align: 'center', width: 515, lineBreak: false });
+    doc.fillColor('#94A3B8').fontSize(7.5).font('Helvetica').text('Page 1 of 1  •  PingsNest URL Uptime & Service Group Monitoring System', 40, 785, { align: 'center', width: 515, lineBreak: false });
 
     doc.end();
   } catch (err: any) { console.error('[URL Monitor] PDF Report failed:', err); res.status(500).send(`Failed to generate SLA PDF report: ${err.message}`); }
@@ -2284,31 +2416,24 @@ app.all('/api/url-monitor/report/pdf-all', requireAuth, async (req, res) => {
     const now = new Date();
     const docRef = `PORTFOLIO-SLA-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-    const getTargetStats = async (targetId: string) => {
-      const getRatio = async (days: number) => {
-        const cutOff = new Date(now);
-        cutOff.setDate(now.getDate() - days);
-        const { rows } = await query(
-          `SELECT COUNT(*) AS total, SUM(CASE WHEN "isUp" THEN 1 ELSE 0 END) AS "upCount", AVG(latency) AS "avgLatency" FROM pings WHERE "targetId"=$1 AND timestamp>=$2`,
-          [targetId, cutOff.toISOString()]
-        );
-        const total = Number(rows[0]?.total || 0), up = Number(rows[0]?.upCount || 0);
-        return { ratio: total > 0 ? Math.round((up / total) * 10000) / 100 : 100, total, avgLatency: Math.round(Number(rows[0]?.avgLatency) || 0) };
-      };
-      const [s24h, s30d, s90d] = await Promise.all([getRatio(1), getRatio(30), getRatio(90)]);
-      return { s24h, s30d, s90d };
-    };
-
+    // Reuse 3-tier SLA rollups for exact dashboard parity and weighted check-count math
     const targetStatsList = await Promise.all(
-      targets.map(async t => ({
-        target: t,
-        stats: await getTargetStats(t.id)
-      }))
+      targets.map(async t => {
+        const rollups = await getSlaFromRollups(t.id);
+        return {
+          target: t,
+          stats: {
+            s24h: rollups['24h'],
+            s30d: rollups['1m'],
+            s90d: rollups['3m'],
+          },
+        };
+      })
     );
 
-    const overall24h = Math.round((targetStatsList.reduce((acc, x) => acc + x.stats.s24h.ratio, 0) / Math.max(targetStatsList.length, 1)) * 100) / 100;
-    const overall30d = Math.round((targetStatsList.reduce((acc, x) => acc + x.stats.s30d.ratio, 0) / Math.max(targetStatsList.length, 1)) * 100) / 100;
-    const overallLat = Math.round(targetStatsList.reduce((acc, x) => acc + (x.target.lastLatency || x.stats.s24h.avgLatency || 0), 0) / Math.max(targetStatsList.length, 1));
+    const portfolio24h = computeWeightedPortfolioSla(targetStatsList.map(x => x.stats.s24h));
+    const portfolio30d = computeWeightedPortfolioSla(targetStatsList.map(x => x.stats.s30d));
+    const overallLat = portfolio24h.avgLatency;
 
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
     res.setHeader('Content-Type', 'application/pdf');
@@ -2326,7 +2451,7 @@ app.all('/api/url-monitor/report/pdf-all', requireAuth, async (req, res) => {
       } catch (err) { console.error('[PDF] Logo render error:', err); }
     }
 
-    const orgTitle = companyName ? companyName.toUpperCase() : 'PINGSNES PORTFOLIO AUDIT';
+    const orgTitle = companyName ? companyName.toUpperCase() : 'PINGSNEST PORTFOLIO AUDIT';
     doc.fillColor('#38BDF8').fontSize(14).font('Helvetica-Bold').text(orgTitle, textLeftMargin, 22, { lineBreak: false });
     doc.fillColor('#FFFFFF').fontSize(11).font('Helvetica-Bold').text('CONSOLIDATED ENTERPRISE SLA AUDIT REPORT', textLeftMargin, 40, { lineBreak: false });
     doc.fillColor('#94A3B8').fontSize(8).font('Helvetica').text(`REF: ${docRef}  |  CLASSIFICATION: OFFICIAL AUDIT RECORD  |  DATE: ${now.toUTCString()}`, textLeftMargin, 58, { lineBreak: false });
@@ -2335,10 +2460,12 @@ app.all('/api/url-monitor/report/pdf-all', requireAuth, async (req, res) => {
     const cardY = 100;
     const cardWidth = 116;
     const cardHeight = 42;
+    const fmtPct = (v: number | null) => (v === null ? 'N/A' : `${v.toFixed(2)}%`);
+    const pctColor = (v: number | null) => (v === null ? '#64748B' : v >= 99.9 ? '#10B981' : '#F59E0B');
     const cards = [
-      { title: '24h Portfolio SLA', val: `${overall24h.toFixed(2)}%`, color: overall24h >= 99.9 ? '#10B981' : '#F59E0B' },
-      { title: '30d Portfolio SLA', val: `${overall30d.toFixed(2)}%`, color: overall30d >= 99.9 ? '#10B981' : '#F59E0B' },
-      { title: 'Avg Response', val: `${overallLat} ms`, color: '#0284C7' },
+      { title: '24h Portfolio SLA', val: fmtPct(portfolio24h.ratio), color: pctColor(portfolio24h.ratio) },
+      { title: '30d Portfolio SLA', val: fmtPct(portfolio30d.ratio), color: pctColor(portfolio30d.ratio) },
+      { title: 'Avg Response', val: overallLat === null ? 'N/A' : `${overallLat} ms`, color: overallLat === null ? '#64748B' : '#0284C7' },
       { title: 'Endpoints Audited', val: `${targets.length}`, color: '#475569' }
     ];
 
@@ -2385,14 +2512,20 @@ app.all('/api/url-monitor/report/pdf-all', requireAuth, async (req, res) => {
       const statusColor = target.status === 'paused' ? '#64748B' : (target.isUp ? '#10B981' : '#EF4444');
       doc.fillColor(statusColor).font('Helvetica-Bold').fontSize(8).text(statusText, 220, currentY + 8, { lineBreak: false });
 
-      const formatRatio = (r: number) => `${r.toFixed(1)}%`;
-      const ratioColor = (r: number) => r >= 99.9 ? '#10B981' : (r >= 99 ? '#F59E0B' : '#EF4444');
+      const formatPeriod = (p: { ratio: number; total: number }) => (p.total === 0 ? 'N/A' : `${p.ratio.toFixed(1)}%`);
+      const ratioColor = (p: { ratio: number; total: number }) =>
+        p.total === 0 ? '#64748B' : p.ratio >= 99.9 ? '#10B981' : p.ratio >= 99 ? '#F59E0B' : '#EF4444';
 
-      doc.fillColor(ratioColor(stats.s24h.ratio)).font('Helvetica-Bold').fontSize(8).text(formatRatio(stats.s24h.ratio), 270, currentY + 8, { lineBreak: false });
-      doc.fillColor(ratioColor(stats.s30d.ratio)).font('Helvetica-Bold').fontSize(8).text(formatRatio(stats.s30d.ratio), 320, currentY + 8, { lineBreak: false });
-      doc.fillColor(ratioColor(stats.s90d.ratio)).font('Helvetica-Bold').fontSize(8).text(formatRatio(stats.s90d.ratio), 370, currentY + 8, { lineBreak: false });
+      doc.fillColor(ratioColor(stats.s24h)).font('Helvetica-Bold').fontSize(8).text(formatPeriod(stats.s24h), 270, currentY + 8, { lineBreak: false });
+      doc.fillColor(ratioColor(stats.s30d)).font('Helvetica-Bold').fontSize(8).text(formatPeriod(stats.s30d), 320, currentY + 8, { lineBreak: false });
+      doc.fillColor(ratioColor(stats.s90d)).font('Helvetica-Bold').fontSize(8).text(formatPeriod(stats.s90d), 370, currentY + 8, { lineBreak: false });
 
-      doc.fillColor('#334155').font('Helvetica').fontSize(8).text(`${target.lastLatency || stats.s24h.avgLatency || 0} ms`, 425, currentY + 8, { lineBreak: false });
+      const displayLat = typeof target.lastLatency === 'number'
+        ? `${target.lastLatency} ms`
+        : stats.s24h.total > 0
+        ? `${stats.s24h.avgLatency} ms`
+        : 'N/A';
+      doc.fillColor('#334155').font('Helvetica').fontSize(8).text(displayLat, 425, currentY + 8, { lineBreak: false });
       doc.fillColor(typeof target.certExpDays === 'number' && target.certExpDays < 14 ? '#EF4444' : '#475569').font('Helvetica').fontSize(8).text(typeof target.certExpDays === 'number' ? `${target.certExpDays}d` : 'N/A', 495, currentY + 8, { lineBreak: false });
 
       currentY += 24;
@@ -2408,13 +2541,14 @@ app.all('/api/url-monitor/report/pdf-all', requireAuth, async (req, res) => {
     const certY = certBoxY + 7;
     doc.fillColor('#0F172A').fontSize(8.5).font('Helvetica-Bold').text('PORTFOLIO AUDIT ATTESTATION & COMPLIANCE STATEMENT', 50, certY, { lineBreak: false });
     doc.fillColor('#64748B').fontSize(7.5).font('Helvetica').text(
-      'This document serves as an official enterprise portfolio SLA record dynamically compiled from PingsNest TimescaleDB logs. Availability ratios represent successful uptime pings divided by total check attempts.',
+      'This document serves as an official portfolio SLA record compiled from PostgreSQL monitoring and 3-tier rollup storage. Availability ratios are weighted by check counts (SUM(up checks) / SUM(total checks)).',
       50, certY + 14, { width: 495, align: 'justify' }
     );
-    doc.fillColor('#0284C7').fontSize(7.5).font('Helvetica-Bold').text(`VERIFIED BY: PINGSNES ENTERPRISE ENGINE  |  DIGITAL HASH: ${crypto.createHash('md5').update(docRef).digest('hex').toUpperCase()}`, 50, certY + 38, { lineBreak: false });
+    const portfolioDigest = crypto.createHash('sha256').update(`${docRef}:${portfolio24h.total}:${portfolio30d.total}:${now.toISOString()}`).digest('hex').slice(0, 32).toUpperCase();
+    doc.fillColor('#0284C7').fontSize(7.5).font('Helvetica-Bold').text(`VERIFIED BY: PINGSNEST  |  SHA-256: ${portfolioDigest}`, 50, certY + 38, { lineBreak: false });
 
     // Footer page number
-    doc.fillColor('#94A3B8').fontSize(7.5).font('Helvetica').text('Page 1 of 1  •  PingsNest API Gateway & URL Uptime Monitoring System  •  Official Executive Audit Report', 40, 785, { align: 'center', width: 515, lineBreak: false });
+    doc.fillColor('#94A3B8').fontSize(7.5).font('Helvetica').text('Page 1 of 1  •  PingsNest URL Uptime & Service Group Monitoring System  •  Official Audit Report', 40, 785, { align: 'center', width: 515, lineBreak: false });
 
     doc.end();
   } catch (err: any) {
@@ -2487,10 +2621,14 @@ setInterval(async () => {
   });
 
   const results = await withConcurrencyLimit(tasks, MAX_CONCURRENT_PINGS);
+  const publicAllowedIds = await loadPublicAllowedTargetIds();
   for (const result of results) {
     if (result) {
       await saveTarget(result);
       broadcastUrlTargetPing(result);
+      if (filterPublicTargets([result], publicAllowedIds).length > 0) {
+        broadcastPublicTargetPing(result);
+      }
     }
   }
 }, 10000);
@@ -2509,78 +2647,7 @@ setInterval(async () => {
   } catch (err) { console.error('[URL Monitor] Housekeeping failed:', err); }
 }, 5 * 60 * 1000);
 
-// â”€â”€â”€ Periodic log rotation via Kafka (every 6 hours) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// â”€â”€â”€ Alerts: CRUD endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.get('/api/status/badge/:id.svg', async (req, res) => {
-  const { id } = req.params;
-  let isUp = true;
-  let labelText = 'operational';
-  let badgeColor = '#10b981';
-
-  try {
-    const targets = await loadTargets();
-    let badgeSettings: any = { visibleTargetIds: null };
-    try {
-      const { rows: setRows } = await query('SELECT * FROM status_portal_settings WHERE id = $1', ['default']);
-      if (setRows.length > 0) badgeSettings = setRows[0];
-    } catch {}
-    let badgeAllowedIds: Set<string> | null = null;
-    if (badgeSettings.visibleTargetIds) {
-      let parsed = badgeSettings.visibleTargetIds;
-      if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch {} }
-      if (Array.isArray(parsed)) badgeAllowedIds = new Set(parsed);
-    }
-    const isPublicTarget = (t: UrlTarget) => t.showOnPublicStatus !== false && (badgeAllowedIds === null || badgeAllowedIds.has(t.id));
-
-    if (id !== 'all') {
-      const match = targets.find(t => t.id === id && isPublicTarget(t));
-      if (!match) {
-        return res.status(404).setHeader('Content-Type', 'image/svg+xml').send(generateSvgBadge('status', 'not found', '#64748b'));
-      }
-      isUp = match.isUp !== false;
-    } else {
-      let settings: any = { visibleTargetIds: null };
-      try {
-        const { rows: setRows } = await query('SELECT * FROM status_portal_settings WHERE id = $1', ['default']);
-        if (setRows.length > 0) settings = setRows[0];
-      } catch {}
-
-      let allowedIds: Set<string> | null = null;
-      if (settings.visibleTargetIds) {
-        let parsed = settings.visibleTargetIds;
-        if (typeof parsed === 'string') {
-          try { parsed = JSON.parse(parsed); } catch {}
-        }
-        if (Array.isArray(parsed)) allowedIds = new Set(parsed);
-      }
-      const publicTargets = targets.filter(t => t.showOnPublicStatus !== false && (allowedIds === null || allowedIds.has(t.id)));
-      isUp = publicTargets.length === 0 || publicTargets.every(t => t.isUp !== false);
-    }
-    if (!isUp) {
-      labelText = 'outage';
-      badgeColor = '#ef4444';
-    }
-  } catch { }
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="20" role="img" aria-label="pingsnest: ${labelText}">
-    <linearGradient id="b" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
-    <clipPath id="a"><rect width="160" height="20" rx="3" fill="#fff"/></clipPath>
-    <g clip-path="url(#a)">
-      <rect width="70" height="20" fill="#555"/>
-      <rect x="70" width="90" height="20" fill="${badgeColor}"/>
-      <rect width="160" height="20" fill="url(#b)"/>
-    </g>
-    <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
-      <text x="350" y="140" transform="scale(.1)" fill="#fff" textLength="500">pingsnest</text>
-      <text x="1150" y="140" transform="scale(.1)" fill="#fff" textLength="700">${labelText}</text>
-    </g>
-  </svg>`;
-
-  res.setHeader('Content-Type', 'image/svg+xml');
-  res.setHeader('Cache-Control', 'no-cache, max-age=0');
-  res.send(svg);
-});
-// â”€â”€â”€ System Health endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── System Health endpoint ─────────────────────────────────────────────────
 app.get('/api/system/health', requireAuth, async (req, res) => {
   const startMs = Date.now();
 

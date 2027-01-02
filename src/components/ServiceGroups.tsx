@@ -285,6 +285,7 @@ export const ServiceGroups: React.FC<ServiceGroupsProps> = ({ token, userRole, o
 
   // Detail view data
   const [slaData, setSlaData] = useState<Record<string, SlaPeriod> | null>(null);
+  const [percentiles, setPercentiles] = useState<{ p50: number | null; p95: number | null; p99: number | null; sampleCount: number } | null>(null);
   const [componentUptime, setComponentUptime] = useState<Record<string, SlaPeriod>>({});
   const [sloData, setSloData] = useState<GroupSlo | null>(null);
   const [incidents, setIncidents] = useState<GroupIncident[]>([]);
@@ -364,6 +365,7 @@ export const ServiceGroups: React.FC<ServiceGroupsProps> = ({ token, userRole, o
         if (slaRes.ok) {
           const d = await slaRes.json();
           setSlaData(d.sla || null);
+          setPercentiles(d.percentiles || null);
           setComponentUptime(d.componentUptime || {});
         }
         if (sloRes.ok) {
@@ -420,6 +422,7 @@ export const ServiceGroups: React.FC<ServiceGroupsProps> = ({ token, userRole, o
       fetchGroupDetails(selectedGroupId);
     } else {
       setSlaData(null);
+      setPercentiles(null);
       setComponentUptime({});
       setSloData(null);
       setIncidents([]);
@@ -1270,6 +1273,34 @@ export const ServiceGroups: React.FC<ServiceGroupsProps> = ({ token, userRole, o
           </div>
 
           <LatencyTrendChart components={selectedGroup.components} />
+
+          {/* SQL Latency Percentiles (24h) */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '8px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-main)' }}>
+            <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', marginRight: 'auto' }}>
+              Latency percentiles (24h)
+            </span>
+            {percentiles && percentiles.sampleCount > 0 ? (
+              <>
+                {([
+                  ['p50', percentiles.p50],
+                  ['p95', percentiles.p95],
+                  ['p99', percentiles.p99],
+                ] as Array<[string, number | null]>).map(([label, val]) => (
+                  <div key={label} style={{ display: 'flex', alignItems: 'baseline', gap: '6px', padding: '2px 8px', borderRadius: '6px', border: '1px solid var(--border-main)', backgroundColor: 'var(--bg-panel)' }}>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{label}</span>
+                    <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-mono)' }}>
+                      {val !== null && val !== undefined ? `${val} ms` : '—'}
+                    </span>
+                  </div>
+                ))}
+                <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  n={percentiles.sampleCount}
+                </span>
+              </>
+            ) : (
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Insufficient monitoring data</span>
+            )}
+          </div>
 
           {slaData && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '10px', paddingTop: '8px' }}>

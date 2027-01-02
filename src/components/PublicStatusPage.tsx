@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, AlertTriangle, Clock, RefreshCw, Globe, Rss, ChevronDown, ChevronUp } from 'lucide-react';
-import { calculateServiceGroupHealth, getHealthDisplay, formatComponentRole, type HealthMode, type HealthStatus } from '../utils/serviceGroupHealth';
+import {
+  calculateServiceGroupHealth,
+  getHealthDisplay,
+  formatComponentRole,
+  computeWeightedUptimeFromPings,
+  type HealthMode,
+  type HealthStatus,
+} from '../utils/serviceGroupHealth';
 
 function sanitizeImageSrc(raw: string): string {
   const trimmed = (raw || '').trim();
@@ -107,63 +114,109 @@ export const PublicStatusPage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchData();
-    const interval = setInterval(fetchData, 5000);
-
+    let isMounted = true;
     let ws: WebSocket | null = null;
-    try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      ws = new WebSocket(wsUrl);
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelay = 1500;
+    const MAX_RETRY_DELAY = 30000;
 
-      ws.onopen = () => setIsWsConnected(true);
-      ws.onclose = () => setIsWsConnected(false);
-      ws.onerror = () => setIsWsConnected(false);
+    fetchData();
 
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'url_target_ping' && msg.target) {
-            const updated = msg.target;
-            setTargets(prev => {
-              const idx = prev.findIndex(t => t.id === updated.id);
-              if (idx !== -1) {
+    // Always keep polling fallback active (faster when WS is disconnected)
+    let pollInterval = setInterval(fetchData, 5000);
+    const setPollRate = (ms: number) => {
+      clearInterval(pollInterval);
+      pollInterval = setInterval(fetchData, ms);
+    };
+
+    const connectPublicWs = () => {
+      if (!isMounted) return;
+      try {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        let wsUrl = `${protocol}//${window.location.host}/ws/public`;
+        if (window.location.port === '5173') {
+          const targetPort = import.meta.env.PROD ? '3000' : '3001';
+          wsUrl = `${protocol}//${window.location.hostname}:${targetPort}/ws/public`;
+        }
+        ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+          if (!isMounted) return;
+          retryDelay = 1500;
+          setIsWsConnected(true);
+          setPollRate(30000); // Safety sync while real-time stream is connected
+        };
+
+        ws.onclose = () => {
+          if (!isMounted) return;
+          setIsWsConnected(false);
+          setPollRate(5000); // Polling fallback when WS is unavailable
+          reconnectTimer = setTimeout(() => {
+            retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
+            connectPublicWs();
+          }, retryDelay);
+        };
+
+        ws.onerror = () => {
+          try { ws?.close(); } catch {}
+        };
+
+        ws.onmessage = (event) => {
+          if (!isMounted) return;
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'url_target_ping' && msg.target) {
+              const updated = msg.target;
+              let stateChanged = false;
+              setTargets(prev => {
+                const idx = prev.findIndex(t => t.id === updated.id);
+                if (idx === -1) return prev;
+                if (prev[idx].isUp !== (typeof updated.isUp === 'boolean' ? updated.isUp : prev[idx].isUp)) {
+                  stateChanged = true;
+                }
                 const next = [...prev];
                 next[idx] = {
                   ...next[idx],
-                  isUp: updated.isUp !== false,
-                  lastLatency: updated.lastLatency,
-                  recentPings: updated.recentPings || next[idx].recentPings
+                  isUp: typeof updated.isUp === 'boolean' ? updated.isUp : next[idx].isUp,
+                  lastLatency: typeof updated.lastLatency === 'number' ? updated.lastLatency : next[idx].lastLatency,
+                  recentPings: Array.isArray(updated.recentPings) ? updated.recentPings : next[idx].recentPings,
                 };
                 return next;
-              }
-              return prev;
-            });
-            setServiceGroups(prev =>
-              prev.map(sg => {
-                if (!sg.components.some(c => c.id === updated.id)) return sg;
-                const nextComponents = sg.components.map(c =>
-                  c.id === updated.id
-                    ? {
-                        ...c,
-                        isUp: typeof updated.isUp === 'boolean' ? updated.isUp : c.isUp,
-                        lastLatency: typeof updated.lastLatency === 'number' ? updated.lastLatency : c.lastLatency,
-                        lastCheck: updated.lastCheck || c.lastCheck,
-                        recentPings: Array.isArray(updated.recentPings) ? updated.recentPings : c.recentPings,
-                      }
-                    : c
-                );
-                return { ...sg, components: nextComponents };
-              })
-            );
-            setLastRefreshed(new Date().toLocaleTimeString());
-          }
-        } catch {}
-      };
-    } catch {}
+              });
+              setServiceGroups(prev =>
+                prev.map(sg => {
+                  if (!sg.components.some(c => c.id === updated.id)) return sg;
+                  const nextComponents = sg.components.map(c =>
+                    c.id === updated.id
+                      ? {
+                          ...c,
+                          isUp: typeof updated.isUp === 'boolean' ? updated.isUp : c.isUp,
+                          lastLatency: typeof updated.lastLatency === 'number' ? updated.lastLatency : c.lastLatency,
+                          lastCheck: updated.lastCheck || c.lastCheck,
+                          recentPings: Array.isArray(updated.recentPings) ? updated.recentPings : c.recentPings,
+                        }
+                      : c
+                  );
+                  return { ...sg, components: nextComponents };
+                })
+              );
+              if (stateChanged) fetchData(); // Refresh incidents list immediately on outage/recovery
+              setLastRefreshed(new Date().toLocaleTimeString());
+            }
+          } catch {}
+        };
+      } catch {
+        setIsWsConnected(false);
+        setPollRate(5000);
+      }
+    };
+
+    connectPublicWs();
 
     return () => {
-      clearInterval(interval);
+      isMounted = false;
+      clearInterval(pollInterval);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
   }, []);
@@ -279,7 +332,13 @@ export const PublicStatusPage: React.FC = () => {
               {isAllUp ? 'All Systems Operational' : isPartial ? 'Partial System Degradation' : 'Active System Outage'}
             </h2>
             <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 0 }}>
-              {upCount} of {totalCount} monitored component services are responding normally with 100% SLA uptime.
+              {(() => {
+                const stats = computeWeightedUptimeFromPings(targets);
+                if (totalCount === 0 || stats.percent === null) {
+                  return 'Insufficient monitoring data to calculate availability uptime.';
+                }
+                return `${upCount} of ${totalCount} monitored component services are responding normally (${stats.percent.toFixed(2)}% uptime across ${stats.total} recent checks).`;
+              })()}
             </p>
           </div>
         </div>

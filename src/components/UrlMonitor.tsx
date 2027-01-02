@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useMonitor } from '../context/MonitorContext';
 import { 
   Activity, Wifi, WifiOff, Trash2, Play, Pause, Plus, RefreshCw, 
   TrendingUp, Edit, Copy, ChevronDown, ChevronRight, Search, 
@@ -44,6 +45,11 @@ interface UrlTarget {
   group?: string;
   certExpiryDate?: string;
   certExpDays?: number;
+  certIssuer?: string;
+  tlsVersion?: string;
+  cipherSuite?: string;
+  certSanDomains?: string[];
+  lastSslAlertDays?: number | null;
   recentPings?: { isUp: boolean; latency: number; timestamp: string }[];
   lastCheck?: string;
   lastStatusCode?: number;
@@ -89,6 +95,7 @@ interface UrlMonitorProps {
 }
 
 export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenAlerts, initialTargetId }) => {
+  const { lastWsMessage } = useMonitor();
   const [targets, setTargets] = useState<UrlTarget[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTarget, setSelectedTarget] = useState<UrlTarget | null>(null);
@@ -329,6 +336,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
   }, [token, fetchTargets, fetchMaintenance]);
 
   const [sloData, setSloData] = useState<any>(null);
+  const [percentiles, setPercentiles] = useState<{ p50: number | null; p95: number | null; p99: number | null; sampleCount: number } | null>(null);
 
   const fetchSloData = useCallback(async (targetId: string) => {
     try {
@@ -340,6 +348,20 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
     } catch {}
   }, [authFetch]);
 
+  const fetchPercentiles = useCallback(async (targetId: string) => {
+    try {
+      const res = await authFetch(`/api/url-monitor/percentiles/${targetId}?hours=24`);
+      if (res.ok) {
+        const data = await res.json();
+        setPercentiles(data.percentiles || null);
+      } else {
+        setPercentiles(null);
+      }
+    } catch {
+      setPercentiles(null);
+    }
+  }, [authFetch]);
+
   useEffect(() => {
     if (token && selectedTarget) {
       setLogsVisible(10);
@@ -349,6 +371,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
       fetchSla(selectedTarget.id);
       fetchIncidents(selectedTarget.id);
       fetchSloData(selectedTarget.id);
+      fetchPercentiles(selectedTarget.id);
 
       // Poll detail data every 30s (WS handles real-time heartbeat updates)
       const detailHandle = window.setInterval(() => {
@@ -356,6 +379,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
         fetchSla(selectedTarget.id);
         fetchIncidents(selectedTarget.id);
         fetchSloData(selectedTarget.id);
+        fetchPercentiles(selectedTarget.id);
       }, 30000);
 
       // Poll targets list every 15s (for sidebar status dots).
@@ -372,48 +396,13 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
     }
   }, [token, selectedTarget?.id]);
 
-  // Real-time WebSocket target ping listener with exponential-backoff reconnection
-  const wsRef = useRef<WebSocket | null>(null);
+  // Real-time WebSocket updates via shared MonitorContext connection (avoids duplicate WS per tab)
   useEffect(() => {
-    if (!token) return;
-    let destroyed = false;
-    let retryDelay = 1000;
-    const MAX_DELAY = 30000;
-
-    const connect = () => {
-      if (destroyed) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
-      wsRef.current = ws;
-
-      ws.onopen = () => { retryDelay = 1000; }; // reset backoff on successful connect
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'url_target_ping' && data.target) {
-            const updated: UrlTarget = data.target;
-            setTargets(prev => prev.map(t => t.id === updated.id ? { ...t, ...updated } : t));
-            setSelectedTarget(prev => (prev && prev.id === updated.id) ? { ...prev, ...updated } : prev);
-          }
-        } catch {}
-      };
-
-      ws.onclose = () => {
-        if (!destroyed) {
-          setTimeout(() => { retryDelay = Math.min(retryDelay * 2, MAX_DELAY); connect(); }, retryDelay);
-        }
-      };
-
-      ws.onerror = () => { try { ws.close(); } catch {} };
-    };
-
-    connect();
-    return () => {
-      destroyed = true;
-      if (wsRef.current) wsRef.current.close();
-    };
-  }, [token]);
+    if (!token || !lastWsMessage || lastWsMessage.type !== 'url_target_ping' || !lastWsMessage.target) return;
+    const updated: UrlTarget = lastWsMessage.target;
+    setTargets(prev => prev.map(t => t.id === updated.id ? { ...t, ...updated } : t));
+    setSelectedTarget(prev => (prev && prev.id === updated.id) ? { ...prev, ...updated } : prev);
+  }, [token, lastWsMessage]);
 
 
   // Save Target (Create or Edit)
@@ -613,6 +602,7 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
           setSelectedTarget(data.target);
           await fetchHistory(id);
           await fetchSla(id);
+          await fetchPercentiles(id);
         }
       }
     } catch (e) {
@@ -2006,6 +1996,138 @@ export const UrlMonitor: React.FC<UrlMonitorProps> = ({ token, onLogout, onOpenA
                   </div>
                 </div>
               </div>
+
+              {/* Diagnostics: Latency Percentiles, Timing Waterfall & TLS Metadata */}
+              {(() => {
+                const isHttps = /^https:\/\//i.test(selectedTarget.url || '');
+                const timingItems = [
+                  { label: 'DNS', value: selectedTarget.dnsLatency, color: '#38bdf8' },
+                  { label: 'TCP', value: selectedTarget.tcpLatency, color: '#818cf8' },
+                  ...(isHttps ? [{ label: 'TLS', value: selectedTarget.tlsLatency, color: '#f59e0b' }] : []),
+                  { label: 'TTFB', value: selectedTarget.ttfbLatency, color: '#34d399' },
+                ];
+                const hasTimings = timingItems.some(t => typeof t.value === 'number' && Number.isFinite(t.value));
+                const maxTiming = Math.max(1, ...timingItems.map(t => (typeof t.value === 'number' && Number.isFinite(t.value) ? t.value : 0)));
+                const hasTlsMeta = isHttps && Boolean(
+                  selectedTarget.certIssuer ||
+                  selectedTarget.tlsVersion ||
+                  selectedTarget.cipherSuite ||
+                  (Array.isArray(selectedTarget.certSanDomains) && selectedTarget.certSanDomains.length > 0)
+                );
+                const hasPercentiles = Boolean(percentiles && percentiles.sampleCount > 0);
+                return (
+                  <div className="glass-panel" style={{ padding: '18px 20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '18px' }}>
+                    {/* Percentiles (24h) */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>Latency Percentiles (24h)</span>
+                        {hasPercentiles && (
+                          <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                            n={percentiles!.sampleCount}
+                          </span>
+                        )}
+                      </div>
+                      {hasPercentiles ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                          {([
+                            ['p50', percentiles!.p50],
+                            ['p95', percentiles!.p95],
+                            ['p99', percentiles!.p99],
+                          ] as Array<[string, number | null]>).map(([label, val]) => (
+                            <div key={label} style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-main)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{label}</div>
+                              <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 600, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)', marginTop: '2px' }}>
+                                {val !== null && val !== undefined ? `${val} ms` : '—'}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '10px', borderRadius: '6px', backgroundColor: 'var(--bg-input)', border: '1px dashed var(--border-main)' }}>
+                          Insufficient monitoring data (last 24h)
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Timing Waterfall */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>Timing Waterfall (Latest Probe)</span>
+                      {hasTimings ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {timingItems.map(item => {
+                            const val = typeof item.value === 'number' && Number.isFinite(item.value) ? item.value : null;
+                            const pct = val !== null ? Math.max(4, Math.round((val / maxTiming) * 100)) : 0;
+                            return (
+                              <div key={item.label} style={{ display: 'grid', gridTemplateColumns: '38px 1fr 56px', alignItems: 'center', gap: '8px', fontSize: '11px' }}>
+                                <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>{item.label}</span>
+                                <div style={{ height: '6px', borderRadius: '3px', backgroundColor: 'var(--bg-input)', overflow: 'hidden', border: '1px solid var(--border-main)' }}>
+                                  {val !== null && (
+                                    <div style={{ width: `${pct}%`, height: '100%', backgroundColor: item.color }} />
+                                  )}
+                                </div>
+                                <span className="tabular-nums" style={{ textAlign: 'right', color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>
+                                  {val !== null ? `${val} ms` : '—'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '10px', borderRadius: '6px', backgroundColor: 'var(--bg-input)', border: '1px dashed var(--border-main)' }}>
+                          Waiting for next timed probe
+                        </div>
+                      )}
+                    </div>
+
+                    {/* TLS & Certificate Details */}
+                    {isHttps && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>TLS &amp; Certificate</span>
+                        {hasTlsMeta ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px' }}>
+                            {selectedTarget.tlsVersion && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Protocol</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>{selectedTarget.tlsVersion}</span>
+                              </div>
+                            )}
+                            {selectedTarget.cipherSuite && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Cipher</span>
+                                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)', textAlign: 'right', wordBreak: 'break-all' }}>{selectedTarget.cipherSuite}</span>
+                              </div>
+                            )}
+                            {selectedTarget.certIssuer && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Issuer</span>
+                                <span style={{ color: 'var(--text-primary)', textAlign: 'right' }}>{selectedTarget.certIssuer}</span>
+                              </div>
+                            )}
+                            {Array.isArray(selectedTarget.certSanDomains) && selectedTarget.certSanDomains.length > 0 && (
+                              <div style={{ marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                {selectedTarget.certSanDomains.slice(0, 6).map(san => (
+                                  <span key={san} style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', padding: '2px 6px', borderRadius: '4px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-main)', color: 'var(--text-secondary)' }}>
+                                    {san}
+                                  </span>
+                                ))}
+                                {selectedTarget.certSanDomains.length > 6 && (
+                                  <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                                    +{selectedTarget.certSanDomains.length - 6} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '10px', borderRadius: '6px', backgroundColor: 'var(--bg-input)', border: '1px dashed var(--border-main)' }}>
+                            No TLS metadata captured yet
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Latency History Graph */}
               <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>

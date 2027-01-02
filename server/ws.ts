@@ -5,6 +5,7 @@ import { Redis } from 'ioredis';
 import { query } from './db.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+const MAX_PUBLIC_CLIENTS = 200;
 
 // Redis Pub/Sub clients for multi-replica horizontal WebSocket fanout
 let pubClient: Redis | null = null;
@@ -14,9 +15,13 @@ try {
   pubClient = new Redis(REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, enableOfflineQueue: false });
   subClient = new Redis(REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, enableOfflineQueue: false });
 
+  // Prevent unhandled error event noise when Redis is offline
+  pubClient.on('error', () => {});
+  subClient.on('error', () => {});
+
   pubClient.connect().catch(() => {});
   subClient.connect().then(() => {
-    subClient?.subscribe('ws:fanout:alert', 'ws:fanout:ping', (err) => {
+    subClient?.subscribe('ws:fanout:alert', 'ws:fanout:ping', 'ws:fanout:public_ping', (err) => {
       if (!err) console.log('[WS Redis Pub/Sub] Subscribed to multi-pod fanout channels.');
     });
 
@@ -31,7 +36,7 @@ try {
   console.warn('[WS Redis Pub/Sub] Redis Pub/Sub initialization skipped — running in single-pod mode.');
 }
 
-// ─── Client registry ──────────────────────────────────────────────────────────
+// ─── Client registries ────────────────────────────────────────────────────────
 interface WSClient {
   id: string;
   ws: WebSocket;
@@ -39,13 +44,69 @@ interface WSClient {
 }
 
 const clients = new Map<string, WSClient>();
+const publicClients = new Map<string, WebSocket>();
+
+/** Strips all private fields before sending a monitor update over /ws/public. */
+export function sanitizePublicTargetPayload(target: any) {
+  return {
+    id: String(target?.id || ''),
+    name: String(target?.name || ''),
+    method: typeof target?.method === 'string' ? target.method : 'GET',
+    status: target?.status === 'paused' ? 'paused' : 'active',
+    isUp: typeof target?.isUp === 'boolean' ? target.isUp : null,
+    lastLatency: typeof target?.lastLatency === 'number' ? target.lastLatency : null,
+    lastCheck: typeof target?.lastCheck === 'string' ? target.lastCheck : null,
+    recentPings: Array.isArray(target?.recentPings)
+      ? target.recentPings.slice(-50).map((p: any) => ({
+          isUp: Boolean(p?.isUp),
+          latency: typeof p?.latency === 'number' ? p.latency : 0,
+          timestamp: typeof p?.timestamp === 'string' ? p.timestamp : '',
+        }))
+      : [],
+  };
+}
 
 // ─── Initialise & attach to existing HTTP server ──────────────────────────────
 export function initWebSocketServer(httpServer: Server): WebSocketServer {
+  // Authenticated internal control-plane WebSocket (/ws)
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws',
+    noServer: true,
     maxPayload: 64 * 1024, // 64 KB frame limit
+  });
+
+  // Read-only, sanitized public status-page WebSocket (/ws/public)
+  const publicWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4 * 1024,
+  });
+
+  httpServer.on('upgrade', async (req, socket, head) => {
+    let pathname = '';
+    try {
+      const parsed = new URL(req.url || '', 'http://localhost');
+      pathname = parsed.pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    } else if (pathname === '/ws/public') {
+      if (publicClients.size >= MAX_PUBLIC_CLIENTS) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      publicWss.handleUpgrade(req, socket, head, (ws) => {
+        publicWss.emit('connection', ws, req);
+      });
+    } else {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+    }
   });
 
   wss.on('connection', async (ws, req) => {
@@ -100,6 +161,25 @@ export function initWebSocketServer(httpServer: Server): WebSocketServer {
     });
   });
 
+  publicWss.on('connection', (ws) => {
+    const id = crypto.randomUUID();
+    publicClients.set(id, ws);
+    safeSend(ws, { type: 'connected', scope: 'public' });
+
+    // Read-only stream: ignore any client frames
+    ws.on('message', () => {
+      // No client commands accepted on /ws/public
+    });
+
+    ws.on('close', () => {
+      publicClients.delete(id);
+    });
+
+    ws.on('error', () => {
+      publicClients.delete(id);
+    });
+  });
+
   // Heartbeat ping every 30s to keep connections alive through proxies
   setInterval(() => {
     for (const [id, client] of clients) {
@@ -109,22 +189,33 @@ export function initWebSocketServer(httpServer: Server): WebSocketServer {
         clients.delete(id);
       }
     }
+    for (const [id, ws] of publicClients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.ping();
+      } else {
+        publicClients.delete(id);
+      }
+    }
   }, 30_000);
 
-  console.log('[WS] WebSocket server ready at ws://…/ws (authenticated)');
+  console.log('[WS] WebSocket server ready at /ws (authenticated) and /ws/public (read-only sanitized)');
   return wss;
 }
 
 // ─── Local Broadcast Helper ───────────────────────────────────────────────────
 function broadcastLocal(channel: string, payload: any): void {
-  if (clients.size === 0) return;
-
   if (channel === 'ws:fanout:alert') {
+    if (clients.size === 0) return;
     const msg = JSON.stringify({ type: 'alert', alert: payload.alert });
     for (const client of clients.values()) safeSend(client.ws, msg);
   } else if (channel === 'ws:fanout:ping') {
+    if (clients.size === 0) return;
     const msg = JSON.stringify({ type: 'url_target_ping', target: payload.target });
     for (const client of clients.values()) safeSend(client.ws, msg);
+  } else if (channel === 'ws:fanout:public_ping') {
+    if (publicClients.size === 0) return;
+    const msg = JSON.stringify({ type: 'url_target_ping', target: sanitizePublicTargetPayload(payload.target) });
+    for (const ws of publicClients.values()) safeSend(ws, msg);
   }
 }
 
@@ -148,7 +239,13 @@ export function broadcastUrlTargetPing(target: unknown): void {
   publishToFanout('ws:fanout:ping', { target });
 }
 
+/** Broadcast a sanitized public-visible target ping to /ws/public subscribers */
+export function broadcastPublicTargetPing(target: unknown): void {
+  publishToFanout('ws:fanout:public_ping', { target: sanitizePublicTargetPayload(target) });
+}
+
 export function getClientCount(): number { return clients.size; }
+export function getPublicClientCount(): number { return publicClients.size; }
 
 function safeSend(ws: WebSocket, data: string | object): void {
   try {

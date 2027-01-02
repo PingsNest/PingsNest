@@ -2,15 +2,11 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Bell,
   Mail,
-  Palette,
-  Users,
-  Server,
   Save,
   RefreshCw,
   CheckCircle2,
   AlertCircle,
   Send,
-  Target,
 } from 'lucide-react';
 import { UserManagement } from './UserManagement';
 import { SystemHealth } from './SystemHealth';
@@ -47,7 +43,7 @@ const THEMES = [
 ];
 
 export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', userRole }) => {
-  const [currentSubTab, setCurrentSubTab] = useState<'themes' | 'users' | 'alerts' | 'system' | 'sla'>(initialSubTab);
+  const currentSubTab = initialSubTab;
   const [alertTab, setAlertTab] = useState<'channels' | 'history'>('channels');
   const [currentTheme, setCurrentTheme] = useState<string>(() => localStorage.getItem('nova_app_theme') || 'cyberpunk');
 
@@ -86,10 +82,6 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
     }
     return fetch(input, { ...init, headers });
   }, []);
-
-  useEffect(() => {
-    if (initialSubTab) setCurrentSubTab(initialSubTab);
-  }, [initialSubTab]);
 
   const fetchDispatchHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -265,14 +257,6 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
 
   const activeWebhookCount = [slackUrl, teamsUrl, pagerdutyUrl, customUrl].filter(u => u.trim()).length;
 
-  const navItems: Array<{ id: 'alerts' | 'sla' | 'themes' | 'users' | 'system'; label: string; icon: React.ComponentType<any> }> = [
-    { id: 'alerts', label: 'Alert channels', icon: Bell },
-    { id: 'sla', label: 'SLA & SLI', icon: Target },
-    { id: 'themes', label: 'Themes', icon: Palette },
-    { id: 'users', label: 'Users and roles', icon: Users },
-    { id: 'system', label: 'System health', icon: Server },
-  ];
-
   const webhookRows: Array<{
     type: 'slack' | 'teams' | 'pagerduty' | 'custom';
     label: string;
@@ -317,49 +301,6 @@ export const Settings: React.FC<SettingsProps> = ({ initialSubTab = 'themes', us
 
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Top Sub-Navigation */}
-      <div
-        style={{
-          display: 'flex',
-          gap: '4px',
-          padding: '4px',
-          borderRadius: '10px',
-          backgroundColor: 'var(--bg-card)',
-          border: '1px solid var(--border-main)',
-          width: 'fit-content',
-          flexWrap: 'wrap',
-        }}
-      >
-        {navItems.map(item => {
-          const Icon = item.icon;
-          const active = currentSubTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setCurrentSubTab(item.id)}
-              style={{
-                padding: '8px 14px',
-                borderRadius: '8px',
-                border: active ? '1px solid var(--border-main)' : '1px solid transparent',
-                backgroundColor: active ? 'var(--bg-panel)' : 'transparent',
-                color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                fontWeight: 500,
-                fontSize: '13px',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                transition: 'background-color 0.15s ease, color 0.15s ease',
-              }}
-            >
-              <Icon size={15} strokeWidth={1.5} />
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-
       {/* System Health */}
       {currentSubTab === 'system' && <SystemHealth />}
 

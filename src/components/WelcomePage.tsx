@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Globe, ShieldCheck, Bell, FileText, ArrowRight, Activity, Clock, Lock } from 'lucide-react';
+import { Globe, ShieldCheck, Bell, FileText, ArrowRight, Activity, Clock, Lock, Layers, Target } from 'lucide-react';
 
 interface WelcomePageProps {
   onEnter: (tab?: string) => void;
@@ -7,33 +7,45 @@ interface WelcomePageProps {
 
 const FEATURES = [
   {
+    icon: Layers,
+    title: 'Service Groups',
+    desc: 'Organize frontend, backend, and API gateway endpoints under one service with configurable health policies and weighted uptime.',
+    tab: 'service-groups',
+  },
+  {
     icon: Globe,
     title: 'HTTP/HTTPS uptime monitoring',
-    desc: 'Scheduled probes with custom methods, headers, request bodies, retries, and response assertions.',
+    desc: 'Scheduled probes with custom methods, headers, request bodies, multi-step workflows, retries, and response assertions.',
     tab: 'url-monitor',
+  },
+  {
+    icon: Target,
+    title: 'SLA & SLI budgets',
+    desc: 'Define custom availability targets and scan start dates with monthly, quarterly, 6-month, and yearly error budget tracking.',
+    tab: 'sla',
   },
   {
     icon: Lock,
     title: 'SSL certificate tracking',
-    desc: 'Monitor TLS expiration dates and issuers with early warning alerts before certificates lapse.',
+    desc: 'Inspect TLS expiration dates and issuers with 24-hour cached metadata-only handshakes.',
     tab: 'url-monitor',
   },
   {
     icon: ShieldCheck,
     title: 'Public status portal',
-    desc: 'Publish a branded status page, RSS incident feed, and dynamic SVG uptime badges for selected endpoints.',
+    desc: 'Publish a branded status page with Service Groups, RSS incident feed, and public-scoped SVG uptime badges.',
     tab: 'status_portal',
   },
   {
     icon: Bell,
     title: 'Multi-channel alerting',
-    desc: 'Route outage and recovery alerts to SMTP, Slack, Microsoft Teams, PagerDuty, or custom webhooks.',
+    desc: 'Route outage and recovery alerts to SMTP, Slack, Microsoft Teams, PagerDuty, or custom HTTP webhooks with delivery history.',
     tab: 'alerts',
   },
   {
     icon: FileText,
-    title: 'Incidents and SLA reports',
-    desc: 'Track outage timelines, recurring maintenance windows, root-cause summaries, and PDF SLA exports.',
+    title: 'Incidents and PDF reports',
+    desc: 'Track outage timelines, recurring maintenance windows, root-cause summaries, and weighted PDF SLA reports.',
     tab: 'url-monitor',
   },
   {
@@ -94,28 +106,28 @@ export function WelcomePage({ onEnter }: WelcomePageProps) {
               margin: 0,
             }}
           >
-            Self-hosted URL uptime monitoring and status pages
+            Self-hosted uptime, Service Groups, and SLA monitoring
           </h1>
           <p style={{ fontSize: '15px', lineHeight: 1.6, color: 'var(--text-muted)', maxWidth: '46ch', margin: 0 }}>
-            Monitor HTTP endpoints, SSL certificates, synthetic assertions, and outage incidents in one dashboard. Alert your team over SMTP, Slack, Microsoft Teams, PagerDuty, or custom webhooks.
+            Monitor HTTP endpoints, group services into unified dashboards, track SLA/SLI error budgets, inspect SSL certificates, and alert your team over SMTP, Slack, Microsoft Teams, PagerDuty, or custom webhooks.
           </p>
           <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', paddingTop: '4px' }}>
             <button
               type="button"
-              onClick={() => onEnter('url-monitor')}
+              onClick={() => onEnter('service-groups')}
               className="btn btn-primary"
               style={{ padding: '10px 20px', fontSize: '14px' }}
             >
-              Open URL monitor
+              Open Service Groups
               <ArrowRight size={16} strokeWidth={1.5} />
             </button>
             <button
               type="button"
-              onClick={() => onEnter('status_portal')}
+              onClick={() => onEnter('url-monitor')}
               className="btn btn-secondary"
               style={{ padding: '10px 20px', fontSize: '14px' }}
             >
-              Configure status portal
+              Open URL monitor
             </button>
           </div>
         </div>

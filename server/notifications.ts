@@ -234,13 +234,12 @@ export async function loadWebhookChannelsConfig(): Promise<WebhookChannelsConfig
 
 export async function saveWebhookChannelsConfig(cfg: WebhookChannelsConfig): Promise<void> {
   await query(
-    `INSERT INTO webhook_channels_config (id, "slackUrl", "teamsUrl", "pagerdutyUrl", "discordUrl", "customUrl", "updatedAt")
-     VALUES ('default', $1, $2, $3, '', $4, NOW())
+    `INSERT INTO webhook_channels_config (id, "slackUrl", "teamsUrl", "pagerdutyUrl", "customUrl", "updatedAt")
+     VALUES ('default', $1, $2, $3, $4, NOW())
      ON CONFLICT (id) DO UPDATE SET
        "slackUrl" = EXCLUDED."slackUrl",
        "teamsUrl" = EXCLUDED."teamsUrl",
        "pagerdutyUrl" = EXCLUDED."pagerdutyUrl",
-       "discordUrl" = '',
        "customUrl" = EXCLUDED."customUrl",
        "updatedAt" = NOW()`,
     [cfg.slackUrl || '', cfg.teamsUrl || '', cfg.pagerdutyUrl || '', cfg.customUrl || '']

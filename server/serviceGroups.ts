@@ -94,6 +94,48 @@ export function slugifyGroupName(name: string): string {
 }
 
 /**
+ * Filters targets to only those permitted on public endpoints (/api/status/public, SVG badges, RSS, /ws/public).
+ */
+export function filterPublicTargets<T extends { id: string; showOnPublicStatus?: boolean }>(
+  targets: T[],
+  visibleTargetIds: Set<string> | null
+): T[] {
+  return targets.filter(t => {
+    if (t.showOnPublicStatus === false) return false;
+    if (visibleTargetIds !== null && !visibleTargetIds.has(t.id)) return false;
+    return true;
+  });
+}
+
+/**
+ * Weighted portfolio SLA calculation across targets using actual check counts (never averages %).
+ */
+export function computeWeightedPortfolioSla(
+  periods: Array<{ total: number; up: number; avgLatency?: number }>
+): { ratio: number | null; total: number; up: number; avgLatency: number | null } {
+  let total = 0;
+  let up = 0;
+  let latencySum = 0;
+  for (const p of periods) {
+    const t = Number(p.total) || 0;
+    const u = Number(p.up) || 0;
+    const lat = Number(p.avgLatency) || 0;
+    total += t;
+    up += u;
+    latencySum += lat * t;
+  }
+  if (total === 0) {
+    return { ratio: null, total: 0, up: 0, avgLatency: null };
+  }
+  return {
+    ratio: Math.round((up / total) * 10000) / 100,
+    total,
+    up,
+    avgLatency: Math.round(latencySum / total),
+  };
+}
+
+/**
  * Deterministic Service Group health calculation.
  * Never treats paused or unknown (never-checked) components as healthy (UP).
  */
@@ -807,14 +849,52 @@ async function getGroupSlaFromDailyPlusRaw(targetIds: string[], days: number): P
   };
 }
 
-export async function getServiceGroupSla(groupId: string): Promise<{ sla: SlaResult; componentUptime: Record<string, SlaPeriodResult> }> {
+export interface LatencyPercentiles {
+  p50: number | null;
+  p95: number | null;
+  p99: number | null;
+  sampleCount: number;
+}
+
+export async function getLatencyPercentiles(targetIds: string[], hours = 24): Promise<LatencyPercentiles> {
+  if (targetIds.length === 0) {
+    return { p50: null, p95: null, p99: null, sampleCount: 0 };
+  }
+  try {
+    const { rows } = await query<{ p50: number | null; p95: number | null; p99: number | null; cnt: string }>(
+      `SELECT
+         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY latency) AS p50,
+         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency) AS p95,
+         PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY latency) AS p99,
+         COUNT(*)::text AS cnt
+       FROM pings
+       WHERE "targetId" = ANY($1::text[])
+         AND timestamp >= NOW() - ($2 || ' hours')::INTERVAL`,
+      [targetIds, String(hours)]
+    );
+    const cnt = Number(rows[0]?.cnt || 0);
+    if (cnt === 0) return { p50: null, p95: null, p99: null, sampleCount: 0 };
+    return {
+      p50: rows[0]?.p50 !== null && rows[0]?.p50 !== undefined ? Math.round(Number(rows[0].p50)) : null,
+      p95: rows[0]?.p95 !== null && rows[0]?.p95 !== undefined ? Math.round(Number(rows[0].p95)) : null,
+      p99: rows[0]?.p99 !== null && rows[0]?.p99 !== undefined ? Math.round(Number(rows[0].p99)) : null,
+      sampleCount: cnt,
+    };
+  } catch {
+    return { p50: null, p95: null, p99: null, sampleCount: 0 };
+  }
+}
+
+export async function getServiceGroupSla(
+  groupId: string
+): Promise<{ sla: SlaResult; componentUptime: Record<string, SlaPeriodResult>; percentiles: LatencyPercentiles }> {
   const { rows: memberRows } = await query<{ targetId: string }>(
     `SELECT "targetId" FROM service_group_targets WHERE "serviceGroupId" = $1`,
     [groupId]
   );
   const targetIds = memberRows.map(r => r.targetId);
 
-  const [s24h, s7d, s1m, s3m, s6m, s1y, s2y, perCompRes] = await Promise.all([
+  const [s24h, s7d, s1m, s3m, s6m, s1y, s2y, perCompRes, percentiles] = await Promise.all([
     getGroupSlaFromRaw(targetIds, 24),
     getGroupSlaFromDailyPlusRaw(targetIds, 7),
     getGroupSlaFromDailyPlusRaw(targetIds, 30),
@@ -834,6 +914,7 @@ export async function getServiceGroupSla(groupId: string): Promise<{ sla: SlaRes
           [targetIds]
         )
       : Promise.resolve({ rows: [] as { targetId: string; total: string; up_checks: string; total_latency: string }[] }),
+    getLatencyPercentiles(targetIds, 24),
   ]);
 
   const componentUptime: Record<string, SlaPeriodResult> = {};
@@ -854,6 +935,7 @@ export async function getServiceGroupSla(groupId: string): Promise<{ sla: SlaRes
   return {
     sla: { '24h': s24h, '7d': s7d, '1m': s1m, '3m': s3m, '6m': s6m, '1y': s1y, '2y': s2y },
     componentUptime,
+    percentiles,
   };
 }
 

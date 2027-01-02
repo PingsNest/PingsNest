@@ -1,5 +1,5 @@
 /**
- * Prometheus metrics registry for API Gateway Monitor
+ * Prometheus metrics registry for PingsNest
  * Generates standard Prometheus / OpenMetrics format data for /metrics scraper.
  */
 class PrometheusRegistry {
@@ -129,10 +129,10 @@ class PrometheusRegistry {
 }
 export const metricsRegistry = new PrometheusRegistry();
 // Initialize standard SRE metrics
-metricsRegistry.registerCounter('http_requests_total', 'Total HTTP requests handled by API Gateway Monitor server');
+metricsRegistry.registerCounter('http_requests_total', 'Total HTTP requests handled by PingsNest server');
 metricsRegistry.registerHistogram('http_request_duration_seconds', 'HTTP request latency in seconds', [0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]);
 metricsRegistry.registerGauge('active_websocket_connections', 'Current active WebSocket client connections');
-metricsRegistry.registerGauge('db_pool_active_connections', 'Active PostgreSQL/TimescaleDB pool connections');
+metricsRegistry.registerGauge('db_pool_active_connections', 'Active PostgreSQL pool connections');
 metricsRegistry.registerCounter('synthetic_checks_total', 'Total synthetic URL health checks executed');
 metricsRegistry.registerCounter('synthetic_check_failures_total', 'Total failed synthetic URL checks');
 metricsRegistry.registerGauge('synthetic_check_duration_seconds', 'Latest synthetic check latency per target');

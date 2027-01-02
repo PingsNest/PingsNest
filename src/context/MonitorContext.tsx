@@ -22,6 +22,7 @@ export interface MonitorContextType {
   selectedUrlTarget: UrlTargetSummary | null;
   setSelectedUrlTarget: (t: UrlTargetSummary | null) => void;
   fetchUrlTargets: () => Promise<void>;
+  syncAuthToken: (token: string | null) => void;
   wsConnected: boolean;
   lastWsMessage: WSMessage | null;
 }
@@ -29,13 +30,22 @@ export interface MonitorContextType {
 const MonitorContext = createContext<MonitorContextType | undefined>(undefined);
 
 export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isConnected: wsConnected, lastMessage: lastWsMessage } = useWebSocket();
+  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem('nova_auth_token'));
+  const { isConnected: wsConnected, lastMessage: lastWsMessage } = useWebSocket(authToken);
   const [urlTargets, setUrlTargets] = useState<UrlTargetSummary[]>([]);
   const [selectedUrlTarget, setSelectedUrlTarget] = useState<UrlTargetSummary | null>(null);
 
+  const syncAuthToken = useCallback((nextToken: string | null) => {
+    setAuthToken(prev => (prev === nextToken ? prev : nextToken));
+    if (!nextToken) {
+      setUrlTargets([]);
+      setSelectedUrlTarget(null);
+    }
+  }, []);
+
   const fetchUrlTargets = useCallback(async () => {
     try {
-      const token = localStorage.getItem('nova_auth_token');
+      const token = authToken || localStorage.getItem('nova_auth_token');
       if (!token) return;
       const res = await fetch('/api/url-monitor/targets', {
         headers: { Authorization: `Bearer ${token}` },
@@ -61,11 +71,13 @@ export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSelectedUrlTarget(prev => (prev ? list.find(i => i.id === prev.id) || list[0] || null : list[0] || null));
       }
     } catch {}
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
-    fetchUrlTargets();
-  }, [fetchUrlTargets]);
+    if (authToken) {
+      fetchUrlTargets();
+    }
+  }, [authToken, fetchUrlTargets]);
 
   // Keep global target list synced with real-time WebSocket pings
   useEffect(() => {
@@ -96,6 +108,7 @@ export const MonitorProvider: React.FC<{ children: React.ReactNode }> = ({ child
         selectedUrlTarget,
         setSelectedUrlTarget,
         fetchUrlTargets,
+        syncAuthToken,
         wsConnected,
         lastWsMessage,
       }}
